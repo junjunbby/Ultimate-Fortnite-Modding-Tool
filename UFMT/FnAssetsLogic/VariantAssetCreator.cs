@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -426,13 +426,193 @@ namespace UFMT.FnAssets
             }
         }
 
+        // Variant classes, options properties and option structs are the same in all supported Fortnite versions (UE 4.22 - 4.26):
+        // checked in the FNGameProj headers for 8.51, 9.10 and 14.30 and in real cooked 13.40/14.30 assets. Everything that differs per
+        // asset or per version is read from the asset or from the version tables below:
+        //  - module package, item class, existing imports, event driven loader mode and an existing ItemVariants property come from the asset,
+        //  - variant class/template imports are reused when they exist and are only added for event driven loader packages,
+        //  - channel tags come from the version table (a kind without an entry uses the catalog tag; the Mesh channel has no tag entry in
+        //    the version tag tables).
+        internal enum VariantKind { Material, CharacterPart, Mesh }
+
+        internal sealed class VariantKindInfo
+        {
+            public VariantKind Kind { get; init; }
+            public string ClassName { get; init; } = string.Empty;
+            public string OptionsPropertyName { get; init; } = string.Empty;
+            public string OptionStructName { get; init; } = string.Empty;
+            public string OptionArrayPropertyName { get; init; } = string.Empty;
+            public string OptionArrayElementStructName { get; init; } = string.Empty;
+            public string ChannelTag { get; init; } = string.Empty;
+            public string ChannelName { get; init; } = VariantChannelName;
+            public string OptionTagPrefix { get; init; } = string.Empty;
+            public int OptionTagStartIndex { get; init; } = 1;
+            public string OptionTag(int optionIndex) => $"{OptionTagPrefix}{OptionTagStartIndex + optionIndex}";
+        }
+
+        private static readonly Dictionary<VariantKind, VariantKindInfo> VariantKinds = new()
+        {
+            [VariantKind.Material] = new VariantKindInfo
+            {
+                Kind = VariantKind.Material, ClassName = "FortCosmeticMaterialVariant", OptionsPropertyName = "MaterialOptions", OptionStructName = "MaterialVariantDef",
+                OptionArrayPropertyName = "VariantMaterials", OptionArrayElementStructName = "MaterialVariants", ChannelTag = VariantChannelTag,
+                OptionTagPrefix = "Cosmetics.Variant.Property.Mat", OptionTagStartIndex = 1
+            },
+            [VariantKind.CharacterPart] = new VariantKindInfo
+            {
+                Kind = VariantKind.CharacterPart, ClassName = "FortCosmeticCharacterPartVariant", OptionsPropertyName = "PartOptions", OptionStructName = "PartVariantDef",
+                OptionArrayPropertyName = "VariantParts", OptionArrayElementStructName = string.Empty, ChannelTag = VariantPartChannelTag,
+                OptionTagPrefix = VariantOptionTagPrefix, OptionTagStartIndex = 1
+            },
+            [VariantKind.Mesh] = new VariantKindInfo
+            {
+                Kind = VariantKind.Mesh, ClassName = "FortCosmeticMeshVariant", OptionsPropertyName = "MeshOptions", OptionStructName = "MeshVariantDef",
+                OptionArrayPropertyName = "VariantMeshes", OptionArrayElementStructName = "MeshVariant", ChannelTag = VariantMeshChannelTag,
+                OptionTagPrefix = VariantOptionTagPrefix, OptionTagStartIndex = 1
+            },
+        };
+
+        // Channel tags that are defined in the tag tables of the supported versions (8.51, 9.10 and 14.30 ship them in
+        // Config/DefaultGameplayTags.ini; real 13.40 assets use them directly). Kinds that are not listed fall back to the catalog tag.
+        private static readonly Dictionary<string, Dictionary<VariantKind, string>> ChannelTagsByVersion = new()
+        {
+            ["8.51"] = new() { [VariantKind.Material] = VariantChannelTag, [VariantKind.CharacterPart] = VariantPartChannelTag },
+            ["9.10"] = new() { [VariantKind.Material] = VariantChannelTag, [VariantKind.CharacterPart] = VariantPartChannelTag },
+            ["9.41"] = new() { [VariantKind.Material] = VariantChannelTag, [VariantKind.CharacterPart] = VariantPartChannelTag },
+            ["12.41"] = new() { [VariantKind.Material] = VariantChannelTag, [VariantKind.CharacterPart] = VariantPartChannelTag },
+            ["13.40"] = new() { [VariantKind.Material] = VariantChannelTag, [VariantKind.CharacterPart] = VariantPartChannelTag },
+            ["14.30"] = new() { [VariantKind.Material] = VariantChannelTag, [VariantKind.CharacterPart] = VariantPartChannelTag },
+        };
+
+        private static VariantKindInfo GetKindInfo(VariantKind kind, FnVersion fnVersion)
+        {
+            VariantKindInfo info = VariantKinds[kind];
+            if (fnVersion != null && ChannelTagsByVersion.TryGetValue(fnVersion.Name, out Dictionary<VariantKind, string> tags) &&
+                tags.TryGetValue(kind, out string tag) && !string.IsNullOrEmpty(tag) && tag != info.ChannelTag)
+            {
+                return new VariantKindInfo
+                {
+                    Kind = info.Kind, ClassName = info.ClassName, OptionsPropertyName = info.OptionsPropertyName, OptionStructName = info.OptionStructName,
+                    OptionArrayPropertyName = info.OptionArrayPropertyName, OptionArrayElementStructName = info.OptionArrayElementStructName,
+                    ChannelTag = tag, ChannelName = info.ChannelName, OptionTagPrefix = info.OptionTagPrefix, OptionTagStartIndex = info.OptionTagStartIndex
+                };
+            }
+            return info;
+        }
+
+        private static VariantKindInfo FindKindInfo(string className) => VariantKinds.Values.FirstOrDefault(i => i.ClassName == className);
+
+        private static PropertyData FindProperty(IEnumerable<PropertyData> properties, string name) =>
+            properties?.FirstOrDefault(p => p?.Name?.Value?.Value == name);
+
+        private static string GetGameplayTagName(StructPropertyData tag)
+        {
+            if (tag == null || tag.StructType?.Value?.Value != "GameplayTag") return null;
+            return FindProperty(tag.Value, "TagName") is NamePropertyData name ? name.Value?.Value?.Value : null;
+        }
+
+        private sealed class ItemAssetContext
+        {
+            public int ItemExportIndex;
+            public int ModulePackageImportIndex;
+            public string ModulePackage = string.Empty;
+            public string CorePackage = "/Script/CoreUObject";
+            public int CorePackageImportIndex;
+            public bool UsesEventDrivenLoader;
+            public List<ObjectPropertyData> ExistingItemVariantEntries;
+        }
+
+        // Reads the module package, the loader mode and an existing ItemVariants list from the asset itself instead of assuming a version.
+        private static bool TryReadItemAssetContext(UAsset asset, NormalExport itemExport, string fileName, out ItemAssetContext context, out string error)
+        {
+            context = null;
+            error = null;
+            int exportIndex = asset.Exports.IndexOf(itemExport);
+            int classIndex = itemExport.ClassIndex?.Index ?? 0;
+            if (classIndex >= 0 || -classIndex > asset.Imports.Count)
+            {
+                error = $"Item definition \"{fileName}\": the main export has no native class import.";
+                return false;
+            }
+            Import classImport = asset.Imports[-classIndex - 1];
+            int moduleReference = classImport.OuterIndex?.Index ?? 0;
+            if (moduleReference >= 0 || -moduleReference > asset.Imports.Count)
+            {
+                error = $"Item definition \"{fileName}\": the class import \"{classImport.ObjectName?.Value?.Value}\" has no module package.";
+                return false;
+            }
+            int moduleIndex = -moduleReference - 1;
+            string modulePackage = asset.Imports[moduleIndex].ObjectName?.Value?.Value;
+            if (string.IsNullOrEmpty(modulePackage) || !modulePackage.StartsWith("/Script/", StringComparison.Ordinal))
+            {
+                error = $"Item definition \"{fileName}\": the class import \"{classImport.ObjectName?.Value?.Value}\" is not in a /Script module.";
+                return false;
+            }
+
+            const string corePackage = "/Script/CoreUObject";
+            int coreIndex = asset.Imports.FindIndex(i => i.ClassName?.Value?.Value == "Package" && i.ObjectName?.Value?.Value == corePackage);
+            if (coreIndex < 0)
+            {
+                coreIndex = asset.Imports.Count;
+                asset.Imports.Add(new Import(FName.FromString(asset, corePackage), FName.FromString(asset, "Package"), new FPackageIndex(0), FName.FromString(asset, corePackage), false));
+            }
+
+            List<ObjectPropertyData> existingEntries = null;
+            PropertyData existingVariants = FindProperty(itemExport.Data, "ItemVariants");
+            if (existingVariants != null)
+            {
+                if (existingVariants is not ArrayPropertyData existingArray || existingArray.ArrayType?.Value?.Value != "ObjectProperty")
+                {
+                    error = $"Item definition \"{fileName}\": the existing ItemVariants property is not an ObjectProperty array.";
+                    return false;
+                }
+                existingEntries = new List<ObjectPropertyData>();
+                foreach (PropertyData value in existingArray.Value ?? Array.Empty<PropertyData>())
+                {
+                    if (value is not ObjectPropertyData entry || entry.Value == null || entry.Value.Index <= 0 || entry.Value.Index > asset.Exports.Count)
+                    {
+                        error = $"Item definition \"{fileName}\": the existing ItemVariants property contains an invalid entry.";
+                        return false;
+                    }
+                    existingEntries.Add(entry);
+                }
+            }
+
+            context = new ItemAssetContext
+            {
+                ItemExportIndex = exportIndex, ModulePackageImportIndex = moduleIndex, ModulePackage = modulePackage, CorePackage = corePackage,
+                CorePackageImportIndex = coreIndex, UsesEventDrivenLoader = asset.UsesEventDrivenLoader, ExistingItemVariantEntries = existingEntries
+            };
+            return true;
+        }
+
+        // Returns the index of the variant class import or class default object (template) import, reusing an existing import when present.
+        private static int FindOrAddVariantImport(UAsset asset, ItemAssetContext context, string className, bool template)
+        {
+            string classPackage = template ? context.ModulePackage : context.CorePackage;
+            string importClass = template ? className : "Class";
+            string objectName = template ? $"Default__{className}" : className;
+            int moduleIndex = -(context.ModulePackageImportIndex + 1);
+            int existing = asset.Imports.FindIndex(i =>
+                i.ClassPackage?.Value?.Value == classPackage && i.ClassName?.Value?.Value == importClass &&
+                i.ObjectName?.Value?.Value == objectName && i.OuterIndex?.Index == moduleIndex);
+            if (existing >= 0) return existing;
+            int index = asset.Imports.Count;
+            asset.Imports.Add(new Import(FName.FromString(asset, classPackage), FName.FromString(asset, importClass), FPackageIndex.FromImport(context.ModulePackageImportIndex),
+                FName.FromString(asset, objectName), false));
+            return index;
+        }
+
         // useCharacterPartVariants: true for skins (FortCosmeticCharacterPartVariant with a new character part per mesh style),
         // false for pickaxes (FortCosmeticMeshVariant swapping the skeletal mesh).
+        // Template imports and dependency lists are only written for event driven loader packages; pre-dependency packages are loaded by
+        // the old loader and keep TemplateIndex 0 like real 13.40/14.30 assets. Existing ItemVariants entries are kept and extended.
         internal static bool ApplyVariantsToItemDefinition(string itemDefinitionUassetPath, IReadOnlyList<ResolvedVariant> variants,
             string uePackagePath, string codename, string itemDisplayName, string largeIcon, string smallIcon,
-            EngineVersion uassetApiEngineVersion, bool useCharacterPartVariants = false)
+            EngineVersion uassetApiEngineVersion, bool useCharacterPartVariants = false, FnVersion fnVersion = null)
         {
             if (variants == null || variants.Count == 0) return true;
+            string fileName = Path.GetFileName(itemDefinitionUassetPath);
             try
             {
                 if (!File.Exists(itemDefinitionUassetPath))
@@ -442,198 +622,145 @@ namespace UFMT.FnAssets
                 }
 
                 var itemAsset = new UAsset(itemDefinitionUassetPath, uassetApiEngineVersion);
+                if (itemAsset.Exports.Count == 0 || itemAsset.Exports[0] is not NormalExport itemExport)
+                {
+                    Log.Error($"Item definition \"{fileName}\" has no valid main export.");
+                    return false;
+                }
 
                 List<ResolvedVariant> materialVariants = variants.Where(v => v != null && v.Mesh == null).ToList();
                 List<ResolvedVariant> styleVariants = variants.Where(v => v != null && v.Mesh != null).ToList();
-                string styleClassName = useCharacterPartVariants ? "FortCosmeticCharacterPartVariant" : "FortCosmeticMeshVariant";
-                string styleChannelTag = useCharacterPartVariants ? VariantPartChannelTag : VariantMeshChannelTag;
+                if (materialVariants.Count == 0 && styleVariants.Count == 0) return true;
+
+                if (!TryReadItemAssetContext(itemAsset, itemExport, fileName, out ItemAssetContext context, out string contextError))
+                {
+                    Log.Error(contextError);
+                    return false;
+                }
+
+                VariantKindInfo materialInfo = GetKindInfo(VariantKind.Material, fnVersion);
+                VariantKindInfo styleInfo = GetKindInfo(useCharacterPartVariants ? VariantKind.CharacterPart : VariantKind.Mesh, fnVersion);
+                bool edl = context.UsesEventDrivenLoader;
 
                 // UAssetAPI can only append to the name map before serialization starts; reserve every name used by the new properties.
                 List<string> reservedNames = new()
                 {
-                    "ArrayProperty", "StructProperty", "BoolProperty", "NameProperty", "IntProperty", "ObjectProperty",
-                    "SoftObjectProperty", "TextProperty", "None", "0", "Class", "/Script/CoreUObject", "FortCosmeticMaterialVariant",
-                    "Default__FortCosmeticMaterialVariant",
-                    "FortCosmeticMaterialVariant_0", "ItemVariants", "MaterialOptions", "MaterialVariantDef", "MaterialVariants",
-                    "VariantMaterials", "MaterialToSwap", "ComponentToOverride", "CascadeMaterialName", "MaterialOverrideIndex",
-                    "OverrideMaterial", "bStartUnlocked", "bIsDefault", "bHideIfNotOwned", "CustomizationVariantTag", "TagName",
-                    "VariantName", "PreviewImage", "UnlockRequirements", "VariantChannelTag", "VariantChannelName", VariantChannelTag, VariantChannelName
+                    "ArrayProperty", "StructProperty", "BoolProperty", "NameProperty", "IntProperty", "ObjectProperty", "SoftObjectProperty",
+                    "TextProperty", "None", "Class", "GameplayTag", "TagName", "VariantMaterials", "MaterialToSwap", "ComponentToOverride",
+                    "CascadeMaterialName", "MaterialOverrideIndex", "OverrideMaterial", "bStartUnlocked", "bIsDefault", "bHideIfNotOwned",
+                    "CustomizationVariantTag", "VariantName", "PreviewImage", "UnlockRequirements", "VariantChannelTag", "VariantChannelName",
+                    "ItemVariants", context.CorePackage, context.ModulePackage
                 };
-                if (styleVariants.Count > 0)
+                foreach (VariantKindInfo info in new[] { materialInfo, styleInfo })
                 {
                     reservedNames.AddRange(new[]
                     {
-                        styleClassName, $"Default__{styleClassName}", $"{styleClassName}_{(materialVariants.Count > 0 ? 1 : 0)}", styleChannelTag, "1", "2", "3",
-                        "VariantParts", "PartOptions", "PartVariantDef", "MeshOptions", "MeshVariantDef", "VariantMeshes", "MeshVariant", "MeshToSwap", "OverrideMesh"
+                        info.ClassName, $"Default__{info.ClassName}", info.OptionsPropertyName, info.OptionStructName, info.OptionArrayPropertyName,
+                        info.ChannelTag, info.ChannelName
                     });
-                    for (int i = 1; i <= styleVariants.Count + 1; i++) reservedNames.Add($"{VariantOptionTagPrefix}{i}");
+                }
+                if (styleVariants.Count > 0)
+                {
+                    reservedNames.AddRange(new[] { "PartOptions", "PartVariantDef", "VariantParts", "MeshOptions", "MeshVariantDef", "VariantMeshes", "MeshVariant", "MeshToSwap", "OverrideMesh" });
+                }
+                for (int i = 0; i < Math.Max(materialVariants.Count, styleVariants.Count) + 2; i++)
+                {
+                    reservedNames.Add(i.ToString());
+                    reservedNames.Add(materialInfo.OptionTag(i));
+                    reservedNames.Add(styleInfo.OptionTag(i));
                 }
                 foreach (string reservedName in reservedNames)
                 {
                     itemAsset.AddNameReference(FString.FromString(reservedName));
                 }
 
-                if (itemAsset.Exports.Count == 0 || itemAsset.Exports[0] is not NormalExport itemExport)
-                {
-                    Log.Error($"Item definition \"{Path.GetFileName(itemDefinitionUassetPath)}\" has no valid main export.");
-                    return false;
-                }
-
-                int fortniteGameImportIndex = itemAsset.Imports.FindIndex(imp =>
-                    imp.ClassName?.Value?.Value == "Package" && imp.ObjectName?.Value?.Value == "/Script/FortniteGame");
-                if (fortniteGameImportIndex < 0)
-                {
-                    Log.Error($"Could not find the /Script/FortniteGame import in \"{Path.GetFileName(itemDefinitionUassetPath)}\".");
-                    return false;
-                }
-
-                int itemExportIndex = itemAsset.Exports.IndexOf(itemExport);
                 string mainPreviewIcon = !string.IsNullOrEmpty(largeIcon) ? largeIcon : (!string.IsNullOrEmpty(smallIcon) ? smallIcon : string.Empty);
                 string mainPreviewPath = string.IsNullOrEmpty(mainPreviewIcon) ? null : $"{uePackagePath}/{codename}/Textures/{mainPreviewIcon}.{mainPreviewIcon}";
                 List<int> variantExportIndexes = new();
 
-                if (materialVariants.Count > 0)
+                void AddVariantExport(VariantKindInfo info, List<ResolvedVariant> groupVariants, bool material, bool characterPartVariants)
                 {
-                    int variantClassImportIndex = itemAsset.Imports.Count;
-                    itemAsset.Imports.Add(new Import(
-                        FName.FromString(itemAsset, "/Script/CoreUObject"),
-                        FName.FromString(itemAsset, "Class"),
-                        FPackageIndex.FromImport(fortniteGameImportIndex),
-                        FName.FromString(itemAsset, "FortCosmeticMaterialVariant"),
-                        false));
+                    int classImportIndex = FindOrAddVariantImport(itemAsset, context, info.ClassName, false);
+                    int templateImportIndex = edl ? FindOrAddVariantImport(itemAsset, context, info.ClassName, true) : -1;
 
-                    // The cooked loader (event driven loader) cannot construct an export without a template. Native objects use the class default object as their template.
-                    int variantTemplateImportIndex = itemAsset.Imports.Count;
-                    itemAsset.Imports.Add(new Import(
-                        FName.FromString(itemAsset, "/Script/FortniteGame"),
-                        FName.FromString(itemAsset, "FortCosmeticMaterialVariant"),
-                        FPackageIndex.FromImport(fortniteGameImportIndex),
-                        FName.FromString(itemAsset, "Default__FortCosmeticMaterialVariant"),
-                        false));
-
-                    List<PropertyData> materialOptions = new()
+                    List<PropertyData> options = new()
                     {
-                        BuildMaterialOption(itemAsset, itemDisplayName, true, "Cosmetics.Variant.Property.Mat1", mainPreviewPath, null, uePackagePath, codename)
+                        material
+                            ? BuildMaterialOption(itemAsset, itemDisplayName, true, info.OptionTag(0), mainPreviewPath, null, uePackagePath, codename)
+                            : BuildStyleOption(itemAsset, itemDisplayName, true, info.OptionTag(0), mainPreviewPath, null, uePackagePath, codename, characterPartVariants)
                     };
-                    for (int i = 0; i < materialVariants.Count; i++)
+                    for (int i = 0; i < groupVariants.Count; i++)
                     {
-                        ResolvedVariant variant = materialVariants[i];
+                        ResolvedVariant variant = groupVariants[i];
                         string previewIcon = !string.IsNullOrEmpty(variant.LargeIcon) ? variant.LargeIcon :
                             (!string.IsNullOrEmpty(variant.SmallIcon) ? variant.SmallIcon : mainPreviewIcon);
                         string previewPath = string.IsNullOrEmpty(previewIcon) ? null : $"{uePackagePath}/{codename}/Textures/{previewIcon}.{previewIcon}";
-                        materialOptions.Add(BuildMaterialOption(itemAsset, variant.Name, false, $"Cosmetics.Variant.Property.Mat{i + 2}", previewPath, variant.Materials, uePackagePath, codename));
+                        options.Add(material
+                            ? BuildMaterialOption(itemAsset, variant.Name, false, info.OptionTag(i + 1), previewPath, variant.Materials, uePackagePath, codename)
+                            : BuildStyleOption(itemAsset, variant.Name, false, info.OptionTag(i + 1), previewPath, variant.Mesh, uePackagePath, codename, characterPartVariants));
                     }
 
                     int variantExportIndex = itemAsset.Exports.Count;
+                    int suffix = variantExportIndexes.Count;
+                    string exportName;
+                    do
+                    {
+                        exportName = $"{info.ClassName}_{suffix}";
+                        suffix++;
+                    } while (itemAsset.Exports.Any(e => e.ObjectName?.ToString() == exportName));
+
                     var variantExport = new NormalExport(new List<PropertyData>
                     {
-                        new ArrayPropertyData(FName.FromString(itemAsset, "MaterialOptions"))
+                        new ArrayPropertyData(FName.FromString(itemAsset, info.OptionsPropertyName))
                         {
                             ArrayType = FName.FromString(itemAsset, "StructProperty"),
-                            DummyStruct = new StructPropertyData(FName.FromString(itemAsset, "MaterialOptions"), FName.FromString(itemAsset, "MaterialVariantDef")),
-                            Value = materialOptions.ToArray()
+                            DummyStruct = new StructPropertyData(FName.FromString(itemAsset, info.OptionsPropertyName), FName.FromString(itemAsset, info.OptionStructName)),
+                            Value = options.ToArray()
                         },
-                        MakeGameplayTag(itemAsset, "VariantChannelTag", VariantChannelTag),
-                        MakeText(itemAsset, "VariantChannelName", VariantChannelName)
+                        MakeGameplayTag(itemAsset, "VariantChannelTag", info.ChannelTag),
+                        MakeText(itemAsset, "VariantChannelName", info.ChannelName)
                     }, itemAsset, Array.Empty<byte>())
                     {
-                        ObjectName = FName.FromString(itemAsset, "FortCosmeticMaterialVariant_0"),
-                        OuterIndex = FPackageIndex.FromExport(itemExportIndex),
-                        ClassIndex = FPackageIndex.FromImport(variantClassImportIndex),
+                        ObjectName = FName.FromString(itemAsset, exportName),
+                        OuterIndex = FPackageIndex.FromExport(context.ItemExportIndex),
+                        ClassIndex = FPackageIndex.FromImport(classImportIndex),
                         SuperIndex = new FPackageIndex(0),
-                        TemplateIndex = FPackageIndex.FromImport(variantTemplateImportIndex),
-                        ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional,
+                        TemplateIndex = edl ? FPackageIndex.FromImport(templateImportIndex) : new FPackageIndex(0),
+                        ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional
+                    };
+                    if (edl)
+                    {
                         // Same dependency layout as real Fortnite subobjects: class and template imports must be serialized before the object is created,
-                        // and the outer item definition must exist before its subobject is created.
-                        SerializationBeforeCreateDependencies = new List<FPackageIndex>
+                        // the outer item definition must exist before its subobject is created, and the subobject must exist before the item definition is serialized.
+                        variantExport.SerializationBeforeCreateDependencies = new List<FPackageIndex>
                         {
-                            FPackageIndex.FromImport(variantClassImportIndex),
-                            FPackageIndex.FromImport(variantTemplateImportIndex)
-                        },
-                        CreateBeforeCreateDependencies = new List<FPackageIndex>
+                            FPackageIndex.FromImport(classImportIndex),
+                            FPackageIndex.FromImport(templateImportIndex)
+                        };
+                        variantExport.CreateBeforeCreateDependencies = new List<FPackageIndex>
                         {
-                            FPackageIndex.FromExport(itemExportIndex)
-                        }
-                    };
-                    itemAsset.Exports.Add(variantExport);
-
-                    // The item definition references the variant subobject in ItemVariants, so the subobject must exist before the item definition is serialized.
-                    itemExport.CreateBeforeSerializationDependencies.Add(FPackageIndex.FromExport(variantExportIndex));
-                    variantExportIndexes.Add(variantExportIndex);
-                }
-
-                if (styleVariants.Count > 0)
-                {
-                    int variantClassImportIndex = itemAsset.Imports.Count;
-                    itemAsset.Imports.Add(new Import(
-                        FName.FromString(itemAsset, "/Script/CoreUObject"),
-                        FName.FromString(itemAsset, "Class"),
-                        FPackageIndex.FromImport(fortniteGameImportIndex),
-                        FName.FromString(itemAsset, styleClassName),
-                        false));
-
-                    // Same template import as the material variant: the cooked loader needs the class default object to construct the subobject.
-                    int variantTemplateImportIndex = itemAsset.Imports.Count;
-                    itemAsset.Imports.Add(new Import(
-                        FName.FromString(itemAsset, "/Script/FortniteGame"),
-                        FName.FromString(itemAsset, styleClassName),
-                        FPackageIndex.FromImport(fortniteGameImportIndex),
-                        FName.FromString(itemAsset, $"Default__{styleClassName}"),
-                        false));
-
-                    List<PropertyData> styleOptions = new()
-                    {
-                        BuildStyleOption(itemAsset, itemDisplayName, true, $"{VariantOptionTagPrefix}1", mainPreviewPath, null, uePackagePath, codename, useCharacterPartVariants)
-                    };
-                    for (int i = 0; i < styleVariants.Count; i++)
-                    {
-                        ResolvedVariant variant = styleVariants[i];
-                        string previewIcon = !string.IsNullOrEmpty(variant.LargeIcon) ? variant.LargeIcon :
-                            (!string.IsNullOrEmpty(variant.SmallIcon) ? variant.SmallIcon : mainPreviewIcon);
-                        string previewPath = string.IsNullOrEmpty(previewIcon) ? null : $"{uePackagePath}/{codename}/Textures/{previewIcon}.{previewIcon}";
-                        styleOptions.Add(BuildStyleOption(itemAsset, variant.Name, false, $"{VariantOptionTagPrefix}{i + 2}", previewPath, variant.Mesh, uePackagePath, codename, useCharacterPartVariants));
+                            FPackageIndex.FromExport(context.ItemExportIndex)
+                        };
                     }
-
-                    string optionsPropertyName = useCharacterPartVariants ? "PartOptions" : "MeshOptions";
-                    string optionStructName = useCharacterPartVariants ? "PartVariantDef" : "MeshVariantDef";
-                    int variantExportIndex = itemAsset.Exports.Count;
-                    var variantExport = new NormalExport(new List<PropertyData>
-                    {
-                        new ArrayPropertyData(FName.FromString(itemAsset, optionsPropertyName))
-                        {
-                            ArrayType = FName.FromString(itemAsset, "StructProperty"),
-                            DummyStruct = new StructPropertyData(FName.FromString(itemAsset, optionsPropertyName), FName.FromString(itemAsset, optionStructName)),
-                            Value = styleOptions.ToArray()
-                        },
-                        MakeGameplayTag(itemAsset, "VariantChannelTag", styleChannelTag),
-                        MakeText(itemAsset, "VariantChannelName", VariantChannelName)
-                    }, itemAsset, Array.Empty<byte>())
-                    {
-                        ObjectName = FName.FromString(itemAsset, $"{styleClassName}_{variantExportIndexes.Count}"),
-                        OuterIndex = FPackageIndex.FromExport(itemExportIndex),
-                        ClassIndex = FPackageIndex.FromImport(variantClassImportIndex),
-                        SuperIndex = new FPackageIndex(0),
-                        TemplateIndex = FPackageIndex.FromImport(variantTemplateImportIndex),
-                        ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional,
-                        SerializationBeforeCreateDependencies = new List<FPackageIndex>
-                        {
-                            FPackageIndex.FromImport(variantClassImportIndex),
-                            FPackageIndex.FromImport(variantTemplateImportIndex)
-                        },
-                        CreateBeforeCreateDependencies = new List<FPackageIndex>
-                        {
-                            FPackageIndex.FromExport(itemExportIndex)
-                        }
-                    };
                     itemAsset.Exports.Add(variantExport);
-                    itemExport.CreateBeforeSerializationDependencies.Add(FPackageIndex.FromExport(variantExportIndex));
+                    if (edl) itemExport.CreateBeforeSerializationDependencies.Add(FPackageIndex.FromExport(variantExportIndex));
                     variantExportIndexes.Add(variantExportIndex);
                 }
+
+                if (materialVariants.Count > 0) AddVariantExport(materialInfo, materialVariants, true, false);
+                if (styleVariants.Count > 0) AddVariantExport(styleInfo, styleVariants, false, useCharacterPartVariants);
 
                 List<PropertyData> itemVariantValues = new();
+                if (context.ExistingItemVariantEntries != null)
+                {
+                    foreach (ObjectPropertyData existingEntry in context.ExistingItemVariantEntries) itemVariantValues.Add(existingEntry);
+                }
                 for (int i = 0; i < variantExportIndexes.Count; i++)
                 {
-                    itemVariantValues.Add(new ObjectPropertyData(FName.FromString(itemAsset, i.ToString())) { Value = FPackageIndex.FromExport(variantExportIndexes[i]) });
+                    itemVariantValues.Add(new ObjectPropertyData(FName.FromString(itemAsset, itemVariantValues.Count.ToString()))
+                    {
+                        Value = FPackageIndex.FromExport(variantExportIndexes[i])
+                    });
                 }
                 var itemVariants = new ArrayPropertyData(FName.FromString(itemAsset, "ItemVariants"))
                 {
@@ -645,13 +772,331 @@ namespace UFMT.FnAssets
                 else itemExport.Data.Insert(Math.Min(1, itemExport.Data.Count), itemVariants);
 
                 itemAsset.Write(itemDefinitionUassetPath);
-                Log.Success($"Added {variants.Count} variant(s) to {Path.GetFileName(itemDefinitionUassetPath)}");
+
+                // Proof that the written asset really links the variants: re-read the file and verify ItemVariants, channel tags and option flags.
+                if (!VerifyVariantLinks(itemDefinitionUassetPath, uassetApiEngineVersion, fnVersion, out string verificationError))
+                {
+                    Log.Error($"The variant data written to \"{fileName}\" is not valid: {verificationError}");
+                    return false;
+                }
+                Log.Success($"Added {variants.Count} variant(s) to {fileName}");
                 return true;
             }
             catch (Exception ex)
             {
-                Log.Error($"An error occurred while adding the variants to \"{Path.GetFileName(itemDefinitionUassetPath)}\": {ex.Message}");
+                Log.Error($"An error occurred while adding the variants to \"{fileName}\": {ex.Message}");
                 return false;
+            }
+        }
+
+        // Re-reads a written item definition and proves that every variant can be found by the game:
+        // ItemVariants is an ObjectProperty array pointing at the variant subobjects, each subobject is owned by the item definition,
+        // uses the channel tag of its variant kind, carries at least one style option and exactly one unlocked default per channel.
+        internal static bool VerifyVariantLinks(string itemDefinitionUassetPath, EngineVersion uassetApiEngineVersion, FnVersion fnVersion, out string error)
+        {
+            error = null;
+            try
+            {
+                if (!File.Exists(itemDefinitionUassetPath))
+                {
+                    error = "the item definition file does not exist";
+                    return false;
+                }
+                var asset = new UAsset(itemDefinitionUassetPath, uassetApiEngineVersion);
+                if (asset.Exports.Count == 0 || asset.Exports[0] is not NormalExport itemExport)
+                {
+                    error = "the item definition has no main export";
+                    return false;
+                }
+                int moduleIndex = -1;
+                string modulePackage = null;
+                int itemClassIndex = itemExport.ClassIndex?.Index ?? 0;
+                if (itemClassIndex < 0 && -itemClassIndex <= asset.Imports.Count)
+                {
+                    int moduleReference = asset.Imports[-itemClassIndex - 1].OuterIndex?.Index ?? 0;
+                    if (moduleReference < 0 && -moduleReference <= asset.Imports.Count)
+                    {
+                        moduleIndex = -moduleReference - 1;
+                        modulePackage = asset.Imports[moduleIndex].ObjectName?.Value?.Value;
+                    }
+                }
+                if (string.IsNullOrEmpty(modulePackage))
+                {
+                    error = "the item definition class is not in a /Script module";
+                    return false;
+                }
+                return VerifyVariantLinks(asset, itemExport, moduleIndex, modulePackage, fnVersion, out error);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static bool VerifyVariantLinks(UAsset asset, NormalExport itemExport, int moduleIndex, string modulePackage, FnVersion fnVersion, out string error)
+        {
+            error = null;
+            int itemExportIndex = asset.Exports.IndexOf(itemExport);
+            bool edl = asset.UsesEventDrivenLoader;
+
+            if (FindProperty(itemExport.Data, "ItemVariants") is not ArrayPropertyData variantsArray)
+            {
+                error = "ItemVariants is missing or not an ArrayProperty";
+                return false;
+            }
+            if (variantsArray.ArrayType?.Value?.Value != "ObjectProperty")
+            {
+                error = $"ItemVariants has inner type \"{variantsArray.ArrayType?.Value?.Value}\" instead of ObjectProperty";
+                return false;
+            }
+            if (variantsArray.Value == null || variantsArray.Value.Length == 0)
+            {
+                error = "ItemVariants is empty";
+                return false;
+            }
+
+            HashSet<int> linkedExports = new();
+            foreach (PropertyData entryValue in variantsArray.Value)
+            {
+                if (entryValue is not ObjectPropertyData entry)
+                {
+                    error = "ItemVariants contains an entry that is not an ObjectProperty";
+                    return false;
+                }
+                int exportNumber = entry.Value?.Index ?? 0;
+                if (exportNumber <= 0 || exportNumber > asset.Exports.Count)
+                {
+                    error = $"ItemVariants entry {exportNumber} does not point at an export";
+                    return false;
+                }
+                int exportIndex = exportNumber - 1;
+                if (!linkedExports.Add(exportIndex))
+                {
+                    error = $"ItemVariants references export {exportNumber} more than once";
+                    return false;
+                }
+                if (asset.Exports[exportIndex] is not NormalExport variantExport)
+                {
+                    error = $"ItemVariants entry {exportNumber} is not a normal export";
+                    return false;
+                }
+                if (variantExport.OuterIndex?.Index != itemExportIndex + 1)
+                {
+                    error = $"variant export {exportNumber} is not owned by the item definition";
+                    return false;
+                }
+                if ((variantExport.ObjectFlags & (EObjectFlags.RF_Public | EObjectFlags.RF_Transactional)) != (EObjectFlags.RF_Public | EObjectFlags.RF_Transactional))
+                {
+                    error = $"variant export {exportNumber} is missing the public/transactional flags";
+                    return false;
+                }
+                int classIndex = variantExport.ClassIndex?.Index ?? 0;
+                if (classIndex >= 0 || -classIndex > asset.Imports.Count)
+                {
+                    error = $"variant export {exportNumber} has no class import";
+                    return false;
+                }
+                Import classImport = asset.Imports[-classIndex - 1];
+                string className = classImport.ObjectName?.Value?.Value;
+                VariantKindInfo catalogInfo = FindKindInfo(className);
+                if (catalogInfo == null || classImport.ClassName?.Value?.Value != "Class" || classImport.ClassPackage?.Value?.Value != "/Script/CoreUObject" ||
+                    classImport.OuterIndex?.Index != -(moduleIndex + 1))
+                {
+                    error = $"variant export {exportNumber} has the unexpected class import \"{className}\"";
+                    return false;
+                }
+                VariantKindInfo info = GetKindInfo(catalogInfo.Kind, fnVersion);
+
+                if (edl)
+                {
+                    int templateIndex = variantExport.TemplateIndex?.Index ?? 0;
+                    if (templateIndex >= 0 || -templateIndex > asset.Imports.Count)
+                    {
+                        error = $"variant export {exportNumber} has no template import";
+                        return false;
+                    }
+                    Import templateImport = asset.Imports[-templateIndex - 1];
+                    if (templateImport.ObjectName?.Value?.Value != $"Default__{className}" || templateImport.ClassName?.Value?.Value != className ||
+                        templateImport.ClassPackage?.Value?.Value != modulePackage || templateImport.OuterIndex?.Index != -(moduleIndex + 1))
+                    {
+                        error = $"variant export {exportNumber} template import is not {modulePackage}.Default__{className}";
+                        return false;
+                    }
+                    if ((variantExport.SerializationBeforeCreateDependencies?.Count ?? 0) != 2 ||
+                        variantExport.SerializationBeforeCreateDependencies[0].Index != classIndex ||
+                        variantExport.SerializationBeforeCreateDependencies[1].Index != templateIndex)
+                    {
+                        error = $"variant export {exportNumber} must serialize class and template before it is created";
+                        return false;
+                    }
+                    if ((variantExport.CreateBeforeCreateDependencies?.Count ?? 0) != 1 || variantExport.CreateBeforeCreateDependencies[0].Index != itemExportIndex + 1)
+                    {
+                        error = $"variant export {exportNumber} must be created after the item definition";
+                        return false;
+                    }
+                    if (!itemExport.CreateBeforeSerializationDependencies.Any(d => d.Index == exportNumber))
+                    {
+                        error = $"the item definition does not wait for variant export {exportNumber}";
+                        return false;
+                    }
+                }
+                else if (variantExport.TemplateIndex != null && variantExport.TemplateIndex.Index != 0)
+                {
+                    error = $"variant export {exportNumber} has a template in a package without event driven loader";
+                    return false;
+                }
+
+                string channelTag = GetGameplayTagName(FindProperty(variantExport.Data, "VariantChannelTag") as StructPropertyData);
+                if (channelTag != info.ChannelTag)
+                {
+                    error = $"variant export {exportNumber} channel tag is \"{channelTag}\" instead of \"{info.ChannelTag}\"";
+                    return false;
+                }
+                if (string.IsNullOrEmpty((FindProperty(variantExport.Data, "VariantChannelName") as TextPropertyData)?.CultureInvariantString?.Value))
+                {
+                    error = $"variant export {exportNumber} has no channel name";
+                    return false;
+                }
+
+                if (FindProperty(variantExport.Data, info.OptionsPropertyName) is not ArrayPropertyData options ||
+                    options.ArrayType?.Value?.Value != "StructProperty" || options.DummyStruct?.StructType?.Value?.Value != info.OptionStructName)
+                {
+                    error = $"variant export {exportNumber} has no {info.OptionsPropertyName} array of {info.OptionStructName}";
+                    return false;
+                }
+                if (options.Value == null || options.Value.Length < 2)
+                {
+                    error = $"variant export {exportNumber} needs a default option and at least one style option";
+                    return false;
+                }
+
+                int defaultCount = 0;
+                HashSet<string> optionNames = new();
+                for (int k = 0; k < options.Value.Length; k++)
+                {
+                    if (options.Value[k] is not StructPropertyData option || option.StructType?.Value?.Value != info.OptionStructName)
+                    {
+                        error = $"option {k} of variant export {exportNumber} is not a {info.OptionStructName}";
+                        return false;
+                    }
+                    BoolPropertyData startUnlocked = FindProperty(option.Value, "bStartUnlocked") as BoolPropertyData;
+                    BoolPropertyData isDefault = FindProperty(option.Value, "bIsDefault") as BoolPropertyData;
+                    if (startUnlocked == null || isDefault == null || FindProperty(option.Value, "bHideIfNotOwned") is not BoolPropertyData)
+                    {
+                        error = $"option {k} of variant export {exportNumber} is missing the unlock flags";
+                        return false;
+                    }
+                    if (!startUnlocked.Value)
+                    {
+                        error = $"option {k} of variant export {exportNumber} is locked (bStartUnlocked=false)";
+                        return false;
+                    }
+                    if (isDefault.Value) defaultCount++;
+                    if ((k == 0) != isDefault.Value)
+                    {
+                        error = $"variant export {exportNumber}: only the first option may be the default (option {k} has bIsDefault={isDefault.Value})";
+                        return false;
+                    }
+                    string optionTag = GetGameplayTagName(FindProperty(option.Value, "CustomizationVariantTag") as StructPropertyData);
+                    if (optionTag != info.OptionTag(k))
+                    {
+                        error = $"option {k} of variant export {exportNumber} uses tag \"{optionTag}\" instead of \"{info.OptionTag(k)}\"";
+                        return false;
+                    }
+                    string optionName = (FindProperty(option.Value, "VariantName") as TextPropertyData)?.CultureInvariantString?.Value;
+                    if (string.IsNullOrEmpty(optionName))
+                    {
+                        error = $"option {k} of variant export {exportNumber} has no name";
+                        return false;
+                    }
+                    if (k > 0 && !optionNames.Add(optionName))
+                    {
+                        error = $"variant export {exportNumber} uses the style name \"{optionName}\" more than once";
+                        return false;
+                    }
+
+                    if (FindProperty(option.Value, info.OptionArrayPropertyName) is not ArrayPropertyData content || content.Value == null)
+                    {
+                        error = $"option {k} of variant export {exportNumber} has no {info.OptionArrayPropertyName}";
+                        return false;
+                    }
+                    if (k == 0 && content.Value.Length != 0)
+                    {
+                        error = $"the default option of variant export {exportNumber} must not override anything";
+                        return false;
+                    }
+                    if (k > 0 && content.Value.Length == 0)
+                    {
+                        error = $"option {k} of variant export {exportNumber} does not change anything";
+                        return false;
+                    }
+                    for (int c = 0; c < content.Value.Length; c++)
+                    {
+                        string contentError = VerifyVariantOptionContent(info, k, content, c);
+                        if (contentError != null)
+                        {
+                            error = $"variant export {exportNumber}: {contentError}";
+                            return false;
+                        }
+                    }
+                }
+                if (defaultCount != 1)
+                {
+                    error = $"variant export {exportNumber} has {defaultCount} default options instead of 1";
+                    return false;
+                }
+            }
+
+            // Every variant export in the package must be reachable through ItemVariants; no variant object may be left unlinked.
+            for (int exportIndex = 0; exportIndex < asset.Exports.Count; exportIndex++)
+            {
+                if (exportIndex == itemExportIndex || asset.Exports[exportIndex] is not NormalExport export) continue;
+                int classIndex = export.ClassIndex?.Index ?? 0;
+                if (classIndex >= 0 || -classIndex > asset.Imports.Count) continue;
+                string exportedClass = asset.Imports[-classIndex - 1].ObjectName?.Value?.Value;
+                if (FindKindInfo(exportedClass) != null && !linkedExports.Contains(exportIndex))
+                {
+                    error = $"variant export {exportIndex + 1} ({exportedClass}) is not referenced by ItemVariants";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static string VerifyVariantOptionContent(VariantKindInfo info, int optionIndex, ArrayPropertyData content, int contentIndex)
+        {
+            PropertyData element = content.Value[contentIndex];
+            switch (info.Kind)
+            {
+                case VariantKind.Material:
+                    if (content.ArrayType?.Value?.Value != "StructProperty" || content.DummyStruct?.StructType?.Value?.Value != info.OptionArrayElementStructName ||
+                        element is not StructPropertyData materialSwap || materialSwap.StructType?.Value?.Value != info.OptionArrayElementStructName)
+                        return $"option {optionIndex} has an invalid {info.OptionArrayPropertyName} entry";
+                    if (FindProperty(materialSwap.Value, "MaterialToSwap") is not SoftObjectPropertyData ||
+                        FindProperty(materialSwap.Value, "ComponentToOverride") is not NamePropertyData ||
+                        FindProperty(materialSwap.Value, "CascadeMaterialName") is not NamePropertyData ||
+                        FindProperty(materialSwap.Value, "MaterialOverrideIndex") is not IntPropertyData ||
+                        FindProperty(materialSwap.Value, "OverrideMaterial") is not SoftObjectPropertyData overrideMaterial ||
+                        string.IsNullOrEmpty(overrideMaterial.Value.AssetPath.AssetName.Value.Value))
+                        return $"option {optionIndex} has an incomplete material override";
+                    return null;
+                case VariantKind.CharacterPart:
+                    if (content.ArrayType?.Value?.Value != "SoftObjectProperty" || element is not SoftObjectPropertyData part ||
+                        string.IsNullOrEmpty(part.Value.AssetPath.AssetName.Value.Value))
+                        return $"option {optionIndex} has an invalid character part";
+                    return null;
+                default:
+                    if (content.ArrayType?.Value?.Value != "StructProperty" || content.DummyStruct?.StructType?.Value?.Value != info.OptionArrayElementStructName ||
+                        element is not StructPropertyData meshSwap || meshSwap.StructType?.Value?.Value != info.OptionArrayElementStructName)
+                        return $"option {optionIndex} has an invalid {info.OptionArrayPropertyName} entry";
+                    if (FindProperty(meshSwap.Value, "MeshToSwap") is not SoftObjectPropertyData meshToSwap ||
+                        string.IsNullOrEmpty(meshToSwap.Value.AssetPath.AssetName.Value.Value) ||
+                        FindProperty(meshSwap.Value, "ComponentToOverride") is not NamePropertyData ||
+                        FindProperty(meshSwap.Value, "OverrideMesh") is not SoftObjectPropertyData overrideMesh ||
+                        string.IsNullOrEmpty(overrideMesh.Value.AssetPath.AssetName.Value.Value))
+                        return $"option {optionIndex} has an incomplete mesh swap";
+                    return null;
             }
         }
 

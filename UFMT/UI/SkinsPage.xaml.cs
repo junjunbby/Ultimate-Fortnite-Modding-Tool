@@ -467,7 +467,7 @@ namespace UFMT.UI
             {
                 string cidUassetPath = Path.Combine(outputFnGamePath, "Content", "Athena", "Items", "Cosmetics", "Characters", $"{exportSkin.CID}.uasset");
                 if (!VariantAssetCreator.ApplyVariantsToItemDefinition(cidUassetPath, resolvedVariants, ueSkinsPackagePath, exportSkin.Codename,
-                    exportSkin.Name, exportSkin.LargeIcon, exportSkin.SmallIcon, ueVer.UassetApiEngineVer, useCharacterPartVariants: true)) return;
+                    exportSkin.Name, exportSkin.LargeIcon, exportSkin.SmallIcon, ueVer.UassetApiEngineVer, useCharacterPartVariants: true, fnVersion: fnVer)) return;
             }
 
             U4Pak.Pack(outputFnGamePath, Path.Combine(Path.GetDirectoryName(outputFnGamePath), $"z_{exportSkin.Codename}.pak"));

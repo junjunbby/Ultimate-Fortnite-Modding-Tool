@@ -422,7 +422,7 @@ namespace UFMT.UI
                 {
                     string pidUassetPath = Path.Combine(outputFnGamePath, "Content", "Athena", "Items", "Cosmetics", "Pickaxes", $"{exportPickaxe.PID}.uasset");
                     if (!VariantAssetCreator.ApplyVariantsToItemDefinition(pidUassetPath, resolvedVariants, uePickaxesPackagePath, exportPickaxe.Codename,
-                        exportPickaxe.Name, exportPickaxe.LargeIcon, exportPickaxe.SmallIcon, currentUeVersion.UassetApiEngineVer)) return;
+                        exportPickaxe.Name, exportPickaxe.LargeIcon, exportPickaxe.SmallIcon, currentUeVersion.UassetApiEngineVer, useCharacterPartVariants: false, fnVersion: currentFnVersion)) return;
                 }
 
                 U4Pak.Pack(outputFnGamePath, Path.Combine(Path.GetDirectoryName(outputFnGamePath), $"z_{exportPickaxe.Codename}.pak"));
