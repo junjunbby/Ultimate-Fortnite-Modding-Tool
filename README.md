@@ -14,6 +14,7 @@ A modding tool for importing the latest Fortnite assets to older Fortnite builds
 - **Official Engine Support** — Compatible with standard Unreal Engine versions (no custom FnGameProj builds required). See compatible versions below.
 - **Automatic packing** — u4Pak is not required, you can find the .pak next to FortniteGame folder in `[cosmetic codename]\[Fortnite Version]\Output`
 - **Pak bundler** — Combine several UFMT paks from the same Fortnite version into a single pak, with a merged AssetRegistry
+- **Skin & Pickaxe Variants (Styles)** — Add optional locker styles to custom skins and pickaxes that swap the material textures (Diffuse, Mask, Normal, Specular) per material, with optional per-style small and large icons
 - **Fast workflow** — Backport a custom cosmetic in under 1 minute
 
 ## Requirements
@@ -123,6 +124,21 @@ PICKAXES
 4. Move the .pak to your Fortnite build Paks folder (`[Path To Your Fortnite Build]\FortniteGame\Content\Paks`), copy any .sig file from that folder and rename it the same as your custom .pak, then launch the game!
 
 **Note:** The export process may take a minute as Blender and UE scripts run in the background (export time varies depending on PC specs; typical systems take 15-30 seconds). Wait until the console displays "Your custom skin is ready! Check the output folder"
+
+## Variants (Styles)
+
+Skins and pickaxes can have optional locker styles that swap material textures. The base look always stays available as the default style.
+
+1. Load a skin or a pickaxe and scroll to the **Variants** section
+2. Click **Add variant**, enter a style name and choose the textures for each material (Diffuse, Mask, Normal, Specular)
+3. Optionally choose a **Small Icon** and a **Large Icon** for the style
+4. Repeat for more styles, then click **Export**
+
+Notes:
+- A material is only changed when at least one of its textures differs from the base material. Every style must change at least one material.
+- Style names must be unique, and the selected icons and textures must exist in `Source\Textures`.
+- Variants are saved under `Variants` in `[codename]_Settings.json` together with the base settings. Settings files without `Variants` keep loading as before.
+- On export, variant materials (`[Material]_V1`, `[Material]_V2`, ...) and the style definitions (`FortCosmeticMaterialVariant` inside the CID/PID package) are generated. Without variants, the export output is unchanged.
 
 ## Bundler
 
