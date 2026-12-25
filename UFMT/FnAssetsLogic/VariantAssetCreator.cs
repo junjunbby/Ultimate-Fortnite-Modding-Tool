@@ -68,7 +68,8 @@ namespace UFMT.FnAssets
         internal const string VariantChannelTag = "Cosmetics.Variant.Channel.Material";
         internal const string VariantPartChannelTag = "Cosmetics.Variant.Channel.Parts";
         internal const string VariantMeshChannelTag = "Cosmetics.Variant.Channel.Mesh";
-        internal const string VariantChannelName = "Style";
+        internal const string VariantChannelName = "STYLE";
+        internal const string HasVariantsTag = "Cosmetics.UserFacingFlags.HasVariants";
         internal const string VariantOptionTagPrefix = "Cosmetics.Variant.Property.Stage";
 
         private static readonly Regex ValidAssetNameRegex = new("^[A-Za-z0-9_]+$", RegexOptions.Compiled);
@@ -447,8 +448,36 @@ namespace UFMT.FnAssets
             public string ChannelName { get; init; } = VariantChannelName;
             public string OptionTagPrefix { get; init; } = string.Empty;
             public int OptionTagStartIndex { get; init; } = 1;
+            public (string Name, string ElementStruct)[] EmptyOptionArrays { get; init; } = Array.Empty<(string, string)>();
             public string OptionTag(int optionIndex) => $"{OptionTagPrefix}{OptionTagStartIndex + optionIndex}";
         }
+
+        // Option struct fields after the swapping array. Real assets always write them (empty, with the struct name of their elements)
+        // in this order before the unlock flags: checked in the real 9.10 assets (CID_028 Material, CID_080 Parts, Pickaxe_ID_127 Mesh)
+        // and in the 9.10 SDK structs FMaterialVariantDef, FPartVariantDef and FMeshVariantDef.
+        private static readonly (string Name, string ElementStruct)[] MaterialEmptyOptionArrays =
+        {
+            ("VariantMaterialParams", "MaterialParamterDef")
+        };
+        private static readonly (string Name, string ElementStruct)[] CharacterPartEmptyOptionArrays =
+        {
+            ("VariantMaterials", "MaterialVariants"),
+            ("VariantMaterialParams", "MaterialParamterDef"),
+            ("InitalParticelSystemData", "VariantParticleSystemInitializerData"),
+            ("VariantParticles", "ParticleVariant"),
+            ("VariantParticleParams", "ParticleParamterVariant"),
+            ("SocketTransforms", "SocketTransformVariant")
+        };
+        private static readonly (string Name, string ElementStruct)[] MeshEmptyOptionArrays =
+        {
+            ("VariantMaterials", "MaterialVariants"),
+            ("VariantMaterialParams", "MaterialParamterDef"),
+            ("InitialParticleSystemData", "VariantParticleSystemInitializerData"),
+            ("VariantParticles", "ParticleVariant"),
+            ("VariantParticleParams", "ParticleParamterVariant"),
+            ("SocketTransforms", "SocketTransformVariant"),
+            ("VariantSounds", "SoundVariant")
+        };
 
         private static readonly Dictionary<VariantKind, VariantKindInfo> VariantKinds = new()
         {
@@ -456,19 +485,19 @@ namespace UFMT.FnAssets
             {
                 Kind = VariantKind.Material, ClassName = "FortCosmeticMaterialVariant", OptionsPropertyName = "MaterialOptions", OptionStructName = "MaterialVariantDef",
                 OptionArrayPropertyName = "VariantMaterials", OptionArrayElementStructName = "MaterialVariants", ChannelTag = VariantChannelTag,
-                OptionTagPrefix = "Cosmetics.Variant.Property.Mat", OptionTagStartIndex = 1
+                OptionTagPrefix = "Cosmetics.Variant.Property.Mat", OptionTagStartIndex = 1, EmptyOptionArrays = MaterialEmptyOptionArrays
             },
             [VariantKind.CharacterPart] = new VariantKindInfo
             {
                 Kind = VariantKind.CharacterPart, ClassName = "FortCosmeticCharacterPartVariant", OptionsPropertyName = "PartOptions", OptionStructName = "PartVariantDef",
                 OptionArrayPropertyName = "VariantParts", OptionArrayElementStructName = string.Empty, ChannelTag = VariantPartChannelTag,
-                OptionTagPrefix = VariantOptionTagPrefix, OptionTagStartIndex = 1
+                OptionTagPrefix = VariantOptionTagPrefix, OptionTagStartIndex = 1, EmptyOptionArrays = CharacterPartEmptyOptionArrays
             },
             [VariantKind.Mesh] = new VariantKindInfo
             {
                 Kind = VariantKind.Mesh, ClassName = "FortCosmeticMeshVariant", OptionsPropertyName = "MeshOptions", OptionStructName = "MeshVariantDef",
                 OptionArrayPropertyName = "VariantMeshes", OptionArrayElementStructName = "MeshVariant", ChannelTag = VariantMeshChannelTag,
-                OptionTagPrefix = VariantOptionTagPrefix, OptionTagStartIndex = 1
+                OptionTagPrefix = VariantOptionTagPrefix, OptionTagStartIndex = 0, EmptyOptionArrays = MeshEmptyOptionArrays
             },
         };
 
@@ -494,7 +523,8 @@ namespace UFMT.FnAssets
                 {
                     Kind = info.Kind, ClassName = info.ClassName, OptionsPropertyName = info.OptionsPropertyName, OptionStructName = info.OptionStructName,
                     OptionArrayPropertyName = info.OptionArrayPropertyName, OptionArrayElementStructName = info.OptionArrayElementStructName,
-                    ChannelTag = tag, ChannelName = info.ChannelName, OptionTagPrefix = info.OptionTagPrefix, OptionTagStartIndex = info.OptionTagStartIndex
+                    ChannelTag = tag, ChannelName = info.ChannelName, OptionTagPrefix = info.OptionTagPrefix, OptionTagStartIndex = info.OptionTagStartIndex,
+                    EmptyOptionArrays = info.EmptyOptionArrays
                 };
             }
             return info;
@@ -517,7 +547,6 @@ namespace UFMT.FnAssets
             public int ModulePackageImportIndex;
             public string ModulePackage = string.Empty;
             public string CorePackage = "/Script/CoreUObject";
-            public int CorePackageImportIndex;
             public bool UsesEventDrivenLoader;
             public List<ObjectPropertyData> ExistingItemVariantEntries;
         }
@@ -549,13 +578,8 @@ namespace UFMT.FnAssets
                 return false;
             }
 
+            // Real 9.10 assets have no package import for /Script/CoreUObject: the variant class import only names it as its class package.
             const string corePackage = "/Script/CoreUObject";
-            int coreIndex = asset.Imports.FindIndex(i => i.ClassName?.Value?.Value == "Package" && i.ObjectName?.Value?.Value == corePackage);
-            if (coreIndex < 0)
-            {
-                coreIndex = asset.Imports.Count;
-                asset.Imports.Add(new Import(FName.FromString(asset, corePackage), FName.FromString(asset, "Package"), new FPackageIndex(0), FName.FromString(asset, corePackage), false));
-            }
 
             List<ObjectPropertyData> existingEntries = null;
             PropertyData existingVariants = FindProperty(itemExport.Data, "ItemVariants");
@@ -581,7 +605,7 @@ namespace UFMT.FnAssets
             context = new ItemAssetContext
             {
                 ItemExportIndex = exportIndex, ModulePackageImportIndex = moduleIndex, ModulePackage = modulePackage, CorePackage = corePackage,
-                CorePackageImportIndex = coreIndex, UsesEventDrivenLoader = asset.UsesEventDrivenLoader, ExistingItemVariantEntries = existingEntries
+                UsesEventDrivenLoader = asset.UsesEventDrivenLoader, ExistingItemVariantEntries = existingEntries
             };
             return true;
         }
@@ -601,6 +625,47 @@ namespace UFMT.FnAssets
             asset.Imports.Add(new Import(FName.FromString(asset, classPackage), FName.FromString(asset, importClass), FPackageIndex.FromImport(context.ModulePackageImportIndex),
                 FName.FromString(asset, objectName), false));
             return index;
+        }
+
+        // Returns the import index of the GameplayTag script struct (/Script/GameplayTags.GameplayTag), adding the package and
+        // struct imports when missing. Real 9.10 variant exports wait for it before they are serialized (CreateBeforeSerializationDependencies).
+        private static int FindOrAddGameplayTagStructImport(UAsset asset)
+        {
+            int packageIndex = asset.Imports.FindIndex(i => i.ClassName?.Value?.Value == "Package" && i.ObjectName?.Value?.Value == "/Script/GameplayTags");
+            if (packageIndex < 0)
+            {
+                packageIndex = asset.Imports.Count;
+                asset.Imports.Add(new Import(FName.FromString(asset, "/Script/CoreUObject"), FName.FromString(asset, "Package"), new FPackageIndex(0), FName.FromString(asset, "/Script/GameplayTags"), false));
+            }
+            int packageReference = -(packageIndex + 1);
+            int structIndex = asset.Imports.FindIndex(i => i.ClassPackage?.Value?.Value == "/Script/CoreUObject" && i.ClassName?.Value?.Value == "ScriptStruct" &&
+                i.ObjectName?.Value?.Value == "GameplayTag" && i.OuterIndex?.Index == packageReference);
+            if (structIndex >= 0) return structIndex;
+            structIndex = asset.Imports.Count;
+            asset.Imports.Add(new Import(FName.FromString(asset, "/Script/CoreUObject"), FName.FromString(asset, "ScriptStruct"), FPackageIndex.FromImport(packageIndex),
+                FName.FromString(asset, "GameplayTag"), false));
+            return structIndex;
+        }
+
+        // Returns the (negative) package index of the GameplayTag script struct import, or 0 when it is missing.
+        private static int FindGameplayTagStructImportReference(UAsset asset)
+        {
+            int packageIndex = asset.Imports.FindIndex(i => i.ClassName?.Value?.Value == "Package" && i.ObjectName?.Value?.Value == "/Script/GameplayTags");
+            if (packageIndex < 0) return 0;
+            int structIndex = asset.Imports.FindIndex(i => i.ClassPackage?.Value?.Value == "/Script/CoreUObject" && i.ClassName?.Value?.Value == "ScriptStruct" &&
+                i.ObjectName?.Value?.Value == "GameplayTag" && i.OuterIndex?.Index == -(packageIndex + 1));
+            return structIndex < 0 ? 0 : -(structIndex + 1);
+        }
+
+        // True when the item definition carries the tag in its GameplayTags container (GameplayTagContainer struct, one FName list).
+        private static bool HasGameplayTag(NormalExport itemExport, string tagName)
+        {
+            if (FindProperty(itemExport.Data, "GameplayTags") is not StructPropertyData tags || tags.StructType?.Value?.Value != "GameplayTagContainer" ||
+                tags.Value == null || tags.Value.Count != 1 || tags.Value[0] is not GameplayTagContainerPropertyData container || container.Value == null)
+            {
+                return false;
+            }
+            return container.Value.Any(t => t?.Value?.Value == tagName);
         }
 
         // useCharacterPartVariants: true for skins (FortCosmeticCharacterPartVariant with a new character part per mesh style),
@@ -649,8 +714,14 @@ namespace UFMT.FnAssets
                     "TextProperty", "None", "Class", "GameplayTag", "TagName", "VariantMaterials", "MaterialToSwap", "ComponentToOverride",
                     "CascadeMaterialName", "MaterialOverrideIndex", "OverrideMaterial", "bStartUnlocked", "bIsDefault", "bHideIfNotOwned",
                     "CustomizationVariantTag", "VariantName", "PreviewImage", "UnlockRequirements", "VariantChannelTag", "VariantChannelName",
-                    "ItemVariants", context.CorePackage, context.ModulePackage
+                    "ItemVariants", "GameplayTags", "GameplayTagContainer", HasVariantsTag, "Package", "ScriptStruct", "/Script/GameplayTags",
+                    context.CorePackage, context.ModulePackage
                 };
+                foreach ((string emptyName, string emptyStruct) in MaterialEmptyOptionArrays.Concat(CharacterPartEmptyOptionArrays).Concat(MeshEmptyOptionArrays))
+                {
+                    reservedNames.Add(emptyName);
+                    reservedNames.Add(emptyStruct);
+                }
                 foreach (VariantKindInfo info in new[] { materialInfo, styleInfo })
                 {
                     reservedNames.AddRange(new[]
@@ -682,6 +753,7 @@ namespace UFMT.FnAssets
                 {
                     int classImportIndex = FindOrAddVariantImport(itemAsset, context, info.ClassName, false);
                     int templateImportIndex = edl ? FindOrAddVariantImport(itemAsset, context, info.ClassName, true) : -1;
+                    int gameplayTagImportIndex = edl ? FindOrAddGameplayTagStructImport(itemAsset) : -1;
 
                     List<PropertyData> options = new()
                     {
@@ -701,13 +773,8 @@ namespace UFMT.FnAssets
                     }
 
                     int variantExportIndex = itemAsset.Exports.Count;
-                    int suffix = variantExportIndexes.Count;
-                    string exportName;
-                    do
-                    {
-                        exportName = $"{info.ClassName}_{suffix}";
-                        suffix++;
-                    } while (itemAsset.Exports.Any(e => e.ObjectName?.ToString() == exportName));
+                    // Real variant subobjects are named exactly like their class, also when an item has more than one variant export of the same class.
+                    string exportName = info.ClassName;
 
                     var variantExport = new NormalExport(new List<PropertyData>
                     {
@@ -736,6 +803,10 @@ namespace UFMT.FnAssets
                         {
                             FPackageIndex.FromImport(classImportIndex),
                             FPackageIndex.FromImport(templateImportIndex)
+                        };
+                        variantExport.CreateBeforeSerializationDependencies = new List<FPackageIndex>
+                        {
+                            FPackageIndex.FromImport(gameplayTagImportIndex)
                         };
                         variantExport.CreateBeforeCreateDependencies = new List<FPackageIndex>
                         {
@@ -770,6 +841,7 @@ namespace UFMT.FnAssets
                 int existingIndex = itemExport.Data.FindIndex(p => p.Name?.Value?.Value == "ItemVariants");
                 if (existingIndex >= 0) itemExport.Data[existingIndex] = itemVariants;
                 else itemExport.Data.Insert(Math.Min(1, itemExport.Data.Count), itemVariants);
+                AddHasVariantsTag(itemAsset, itemExport);
 
                 itemAsset.Write(itemDefinitionUassetPath);
 
@@ -840,6 +912,25 @@ namespace UFMT.FnAssets
             int itemExportIndex = asset.Exports.IndexOf(itemExport);
             bool edl = asset.UsesEventDrivenLoader;
 
+            // Real 9.10 assets have no package import for /Script/CoreUObject: imports are limited to the variant classes, their
+            // templates and the GameplayTags package/struct.
+            if (asset.Imports.Any(i => i.ClassName?.Value?.Value == "Package" && i.ObjectName?.Value?.Value == "/Script/CoreUObject"))
+            {
+                error = "the item definition has an unnecessary /Script/CoreUObject package import";
+                return false;
+            }
+            int gameplayTagImportReference = edl ? FindGameplayTagStructImportReference(asset) : 0;
+            if (edl && gameplayTagImportReference == 0)
+            {
+                error = "the GameplayTag script struct import is missing";
+                return false;
+            }
+            if (!HasGameplayTag(itemExport, HasVariantsTag))
+            {
+                error = $"the item definition is missing the GameplayTags entry {HasVariantsTag}";
+                return false;
+            }
+
             if (FindProperty(itemExport.Data, "ItemVariants") is not ArrayPropertyData variantsArray)
             {
                 error = "ItemVariants is missing or not an ArrayProperty";
@@ -907,6 +998,12 @@ namespace UFMT.FnAssets
                     return false;
                 }
                 VariantKindInfo info = GetKindInfo(catalogInfo.Kind, fnVersion);
+                // ObjectName.ToString() keeps the FName instance number: "..._0" would be stored as number 1 with the class name as Value.
+                if (variantExport.ObjectName?.ToString() != info.ClassName)
+                {
+                    error = $"variant export {exportNumber} is named \"{variantExport.ObjectName}\" instead of \"{info.ClassName}\"";
+                    return false;
+                }
 
                 if (edl)
                 {
@@ -928,6 +1025,12 @@ namespace UFMT.FnAssets
                         variantExport.SerializationBeforeCreateDependencies[1].Index != templateIndex)
                     {
                         error = $"variant export {exportNumber} must serialize class and template before it is created";
+                        return false;
+                    }
+                    if ((variantExport.CreateBeforeSerializationDependencies?.Count ?? 0) != 1 ||
+                        variantExport.CreateBeforeSerializationDependencies[0].Index != gameplayTagImportReference)
+                    {
+                        error = $"variant export {exportNumber} must wait for the GameplayTag struct before it is serialized";
                         return false;
                     }
                     if ((variantExport.CreateBeforeCreateDependencies?.Count ?? 0) != 1 || variantExport.CreateBeforeCreateDependencies[0].Index != itemExportIndex + 1)
@@ -1040,6 +1143,12 @@ namespace UFMT.FnAssets
                             return false;
                         }
                     }
+                    string layoutError = VerifyVariantOptionLayout(info, k, option);
+                    if (layoutError != null)
+                    {
+                        error = $"variant export {exportNumber}: {layoutError}";
+                        return false;
+                    }
                 }
                 if (defaultCount != 1)
                 {
@@ -1062,6 +1171,38 @@ namespace UFMT.FnAssets
                 }
             }
             return true;
+        }
+
+        // Real 9.10 option structs carry fixed fields: the swapping array, the remaining (empty) arrays with their element struct names
+        // and the unlock fields with their texts. Checks the exact field order and the 5-byte empty UnlockRequirements text
+        // (flags 0, history None), as in CID_028, CID_080 and Pickaxe_ID_127.
+        private static string VerifyVariantOptionLayout(VariantKindInfo info, int optionIndex, StructPropertyData option)
+        {
+            List<string> expected = new() { info.OptionArrayPropertyName };
+            expected.AddRange(info.EmptyOptionArrays.Select(a => a.Name));
+            expected.AddRange(new[] { "bStartUnlocked", "bIsDefault", "bHideIfNotOwned", "CustomizationVariantTag", "VariantName", "PreviewImage", "UnlockRequirements" });
+            string[] actual = option.Value.Select(p => p.Name?.Value?.Value).ToArray();
+            if (!expected.SequenceEqual(actual))
+            {
+                return $"option {optionIndex} has the fields [{string.Join(", ", actual)}] instead of [{string.Join(", ", expected)}]";
+            }
+            foreach ((string name, string elementStruct) in info.EmptyOptionArrays)
+            {
+                if (option.Value.First(p => p.Name?.Value?.Value == name) is not ArrayPropertyData empty || empty.Value == null || empty.Value.Length != 0 ||
+                    empty.ArrayType?.Value?.Value != "StructProperty" || empty.DummyStruct?.StructType?.Value?.Value != elementStruct)
+                {
+                    return $"option {optionIndex} field {name} is not an empty array of {elementStruct}";
+                }
+            }
+            if (FindProperty(option.Value, "UnlockRequirements") is not TextPropertyData unlock || unlock.HistoryType != TextHistoryType.None || unlock.Flags != 0)
+            {
+                return $"option {optionIndex} UnlockRequirements is not an empty FText (flags 0, history None)";
+            }
+            if (FindProperty(option.Value, "VariantName") is not TextPropertyData variantName || variantName.Flags != ETextFlag.Immutable)
+            {
+                return $"option {optionIndex} VariantName is not an immutable text";
+            }
+            return null;
         }
 
         private static string VerifyVariantOptionContent(VariantKindInfo info, int optionIndex, ArrayPropertyData content, int contentIndex)
@@ -1132,6 +1273,7 @@ namespace UFMT.FnAssets
                         DummyStruct = new StructPropertyData(FName.FromString(asset, "VariantMaterials"), FName.FromString(asset, "MaterialVariants")),
                         Value = variantMaterials.ToArray()
                     },
+                    MakeEmptyStructArray(asset, "VariantMaterialParams", "MaterialParamterDef"),
                     new BoolPropertyData(FName.FromString(asset, "bStartUnlocked")) { Value = true },
                     new BoolPropertyData(FName.FromString(asset, "bIsDefault")) { Value = isDefault },
                     new BoolPropertyData(FName.FromString(asset, "bHideIfNotOwned")) { Value = false },
@@ -1182,6 +1324,11 @@ namespace UFMT.FnAssets
                     DummyStruct = new StructPropertyData(FName.FromString(asset, "VariantMeshes"), FName.FromString(asset, "MeshVariant")),
                     Value = variantMeshes.ToArray()
                 });
+            }
+
+            foreach ((string emptyName, string emptyStruct) in characterPartVariant ? CharacterPartEmptyOptionArrays : MeshEmptyOptionArrays)
+            {
+                properties.Add(MakeEmptyStructArray(asset, emptyName, emptyStruct));
             }
 
             properties.Add(new BoolPropertyData(FName.FromString(asset, "bStartUnlocked")) { Value = true });
@@ -1277,6 +1424,47 @@ namespace UFMT.FnAssets
             }
         }
 
+        // Empty array of structs like the real assets write it: count 0 with the inner tag (property name, StructProperty,
+        // length 0, element struct name, empty struct GUID, no property GUID).
+        private static ArrayPropertyData MakeEmptyStructArray(UAsset asset, string propertyName, string elementStructName)
+        {
+            return new ArrayPropertyData(FName.FromString(asset, propertyName))
+            {
+                ArrayType = FName.FromString(asset, "StructProperty"),
+                DummyStruct = new StructPropertyData(FName.FromString(asset, propertyName), FName.FromString(asset, elementStructName)),
+                Value = Array.Empty<PropertyData>()
+            };
+        }
+
+        // Real 9.10 items with variants carry the tag Cosmetics.UserFacingFlags.HasVariants in their GameplayTags container
+        // (68 of the 111 items; the other 43 progressive items carry HasUpgradeQuests instead). Adds it to the item definition.
+        private static void AddHasVariantsTag(UAsset asset, NormalExport itemExport)
+        {
+            FName tagName = FName.FromString(asset, HasVariantsTag);
+            if (FindProperty(itemExport.Data, "GameplayTags") is StructPropertyData existing &&
+                existing.StructType?.Value?.Value == "GameplayTagContainer" &&
+                existing.Value != null && existing.Value.Count == 1 && existing.Value[0] is GameplayTagContainerPropertyData container)
+            {
+                FName[] tags = container.Value ?? Array.Empty<FName>();
+                if (!tags.Any(t => t?.Value?.Value == HasVariantsTag))
+                {
+                    container.Value = tags.Concat(new[] { tagName }).ToArray();
+                }
+                return;
+            }
+            itemExport.Data.RemoveAll(p => p.Name?.Value?.Value == "GameplayTags");
+            itemExport.Data.Add(new StructPropertyData(FName.FromString(asset, "GameplayTags"), FName.FromString(asset, "GameplayTagContainer"))
+            {
+                Value = new List<PropertyData>
+                {
+                    new GameplayTagContainerPropertyData(FName.FromString(asset, "GameplayTags"))
+                    {
+                        Value = new[] { tagName }
+                    }
+                }
+            });
+        }
+
         private static StructPropertyData MakeGameplayTag(UAsset asset, string propertyName, string tagName)
         {
             return new StructPropertyData(FName.FromString(asset, propertyName), FName.FromString(asset, "GameplayTag"))
@@ -1297,6 +1485,7 @@ namespace UFMT.FnAssets
                 return property;
             }
             property.HistoryType = TextHistoryType.Base;
+            property.Flags = ETextFlag.Immutable; // real 9.10 VariantName/VariantChannelName texts are Immutable (flags 0x8)
             property.Namespace = FString.FromString(string.Empty);
             property.Value = FString.FromString(Guid.NewGuid().ToString("N").ToUpper());
             property.CultureInvariantString = FString.FromString(text);
