@@ -107,6 +107,7 @@ EMOTES
 4. Check emote animation montages in FModel if they have a different frame position for loop section (e.g "Jabba's Switchway" uses 2,5684574 instead of 0)
 5. Check the emote sound wave compression quality in FModel and set the same value in UFMT.
 6. Enter emote details: **name**, **description**, **rarity**, **series**
+7. Optional: enable **Walking Emote** to set the walking flag (`bMovingEmote`) on the emote item definition, so the player moves while the emote plays (saved as `WalkingEmote` in `<codename>_Settings.json`)
 
 PICKAXES
 1. Specify your pickaxe folder path in **"Current Pickaxe Path"**
