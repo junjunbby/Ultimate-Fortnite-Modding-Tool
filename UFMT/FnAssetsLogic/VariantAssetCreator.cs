@@ -321,6 +321,7 @@ namespace UFMT.FnAssets
                 {
                     "ArrayProperty", "StructProperty", "BoolProperty", "NameProperty", "IntProperty", "ObjectProperty",
                     "SoftObjectProperty", "TextProperty", "None", "0", "Class", "/Script/CoreUObject", "FortCosmeticMaterialVariant",
+                    "Default__FortCosmeticMaterialVariant",
                     "FortCosmeticMaterialVariant_0", "ItemVariants", "MaterialOptions", "MaterialVariantDef", "MaterialVariants",
                     "VariantMaterials", "MaterialToSwap", "ComponentToOverride", "CascadeMaterialName", "MaterialOverrideIndex",
                     "OverrideMaterial", "bStartUnlocked", "bIsDefault", "bHideIfNotOwned", "CustomizationVariantTag", "TagName",
@@ -351,6 +352,15 @@ namespace UFMT.FnAssets
                     FName.FromString(itemAsset, "Class"),
                     FPackageIndex.FromImport(fortniteGameImportIndex),
                     FName.FromString(itemAsset, "FortCosmeticMaterialVariant"),
+                    false));
+
+                // The cooked loader (event driven loader) cannot construct an export without a template. Native objects use the class default object as their template.
+                int variantTemplateImportIndex = itemAsset.Imports.Count;
+                itemAsset.Imports.Add(new Import(
+                    FName.FromString(itemAsset, "/Script/FortniteGame"),
+                    FName.FromString(itemAsset, "FortCosmeticMaterialVariant"),
+                    FPackageIndex.FromImport(fortniteGameImportIndex),
+                    FName.FromString(itemAsset, "Default__FortCosmeticMaterialVariant"),
                     false));
 
                 string mainPreviewIcon = !string.IsNullOrEmpty(largeIcon) ? largeIcon : (!string.IsNullOrEmpty(smallIcon) ? smallIcon : string.Empty);
@@ -388,10 +398,24 @@ namespace UFMT.FnAssets
                     OuterIndex = FPackageIndex.FromExport(itemExportIndex),
                     ClassIndex = FPackageIndex.FromImport(variantClassImportIndex),
                     SuperIndex = new FPackageIndex(0),
-                    TemplateIndex = new FPackageIndex(0),
-                    ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional
+                    TemplateIndex = FPackageIndex.FromImport(variantTemplateImportIndex),
+                    ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional,
+                    // Same dependency layout as real Fortnite subobjects: class and template imports must be serialized before the object is created,
+                    // and the outer item definition must exist before its subobject is created.
+                    SerializationBeforeCreateDependencies = new List<FPackageIndex>
+                    {
+                        FPackageIndex.FromImport(variantClassImportIndex),
+                        FPackageIndex.FromImport(variantTemplateImportIndex)
+                    },
+                    CreateBeforeCreateDependencies = new List<FPackageIndex>
+                    {
+                        FPackageIndex.FromExport(itemExportIndex)
+                    }
                 };
                 itemAsset.Exports.Add(variantExport);
+
+                // The item definition references the variant subobject in ItemVariants, so the subobject must exist before the item definition is serialized.
+                itemExport.CreateBeforeSerializationDependencies.Add(FPackageIndex.FromExport(variantExportIndex));
 
                 var itemVariants = new ArrayPropertyData(FName.FromString(itemAsset, "ItemVariants"))
                 {

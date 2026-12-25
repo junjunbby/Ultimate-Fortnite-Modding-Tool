@@ -1143,7 +1143,7 @@ namespace UFMT.UI
             return variant;
         }
 
-        private void LoadVariants(List<CosmeticVariant> loadedVariants, SkinData target)
+        private void LoadVariants(IEnumerable<CosmeticVariant> loadedVariants, SkinData target)
         {
             target.Variants.Clear();
             if (loadedVariants == null) return;
