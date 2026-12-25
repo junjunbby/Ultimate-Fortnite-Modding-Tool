@@ -220,6 +220,7 @@ namespace UFMT.UI
             SkinFolderScanner.FindCharacterParts(CurrentSkin.MeshesPath, CurrentSkin.PhysicsPath, new List<CharacterPart>() { Body, Head, FaceAcc, Hat, Charm });
             if (characterParts == null) return;
             CurrentSkin.CharacterParts = characterParts;
+            CurrentSkin.VariantMeshOptions = SkinFolderScanner.FindVariantMeshes(Path.Combine(CurrentSkin.SourcePath, "VariantMeshes"), SkinFolderScanner.VariantMeshPartTypes);
 
             (bool isValid, string lobbyAnimationPsa, string lobbyAnimationJson) = SkinFolderScanner.FindLobbyAnimationFiles(CurrentSkin.LobbyAnimationFolderPath);
             if (!isValid) return;
@@ -347,12 +348,14 @@ namespace UFMT.UI
                 SbcAlpha = mat.SbcAlpha
             }).ToList();
             if (!VariantAssetCreator.TryResolveVariants(exportSkin.Variants?.ToList(), variantBaseMaterials, exportSkin.Textures,
-                out List<ResolvedVariant> resolvedVariants, out string variantError))
+                out List<ResolvedVariant> resolvedVariants, out string variantError,
+                exportSkin.SourcePath, SkinFolderScanner.VariantMeshPartTypes, exportSkin.Codename))
             {
                 Log.Error(variantError);
                 return;
             }
             bool hasVariants = resolvedVariants.Count > 0;
+            List<string> variantMeshNames = resolvedVariants.Where(v => v.Mesh != null).Select(v => v.Mesh.MeshName).ToList();
 
             foreach (CharacterPart cp in exportSkin.CharacterParts)
             {
@@ -361,6 +364,15 @@ namespace UFMT.UI
                 if (cp.Type == "Head")
                 {
                     if (!await ShapeKeyCombiner.CombineShapeKeys($"{cp.FbxPath}.fbx")) return;
+                }
+            }
+            foreach (ResolvedVariant variant in resolvedVariants)
+            {
+                if (variant.Mesh == null) continue;
+                if (!await FbxConverter.ConvertPskToFbx(variant.Mesh.PskPath, $"{variant.Mesh.FbxPath}.fbx")) return;
+                if (variant.Mesh.PartType == "Head")
+                {
+                    if (!await ShapeKeyCombiner.CombineShapeKeys($"{variant.Mesh.FbxPath}.fbx")) return;
                 }
             }
 
@@ -401,7 +413,8 @@ namespace UFMT.UI
             await UnrealProcessRunner.LaunchUnreal(jsonString, ueProjectPath, ueExecutablePath, "skin");
 
             if (!SkinValidator.ValidateAfterUeImport(ueProjectPath, ueSkinsOsPath, exportSkin.Codename, unrealData.DiffuseTextures, unrealData.MaskTextures, unrealData.NormalTextures,
-            unrealData.SpecularTextures, unrealData.Materials, unrealData.MeshNames, exportSkin.SmallIcon, exportSkin.LargeIcon, exportSkin.LobbyAnimationFbx, exportSkin.CID))
+            unrealData.SpecularTextures, unrealData.Materials, unrealData.MeshNames, exportSkin.SmallIcon, exportSkin.LargeIcon, exportSkin.LobbyAnimationFbx, exportSkin.CID,
+            variantMeshNames))
             {
                 Log.Error($"Unreal Engine import process failed!");
                 return;
@@ -410,7 +423,8 @@ namespace UFMT.UI
             await UnrealProcessRunner.CookFiles(ueProjectPath, ueExecutablePath);
 
             if (!SkinValidator.ValidateAfterUeCook(cookedCodenamePath, exportSkin.Codename, unrealData.DiffuseTextures, unrealData.MaskTextures, unrealData.NormalTextures,
-            unrealData.SpecularTextures, unrealData.Materials, unrealData.MeshNames, exportSkin.SmallIcon, exportSkin.LargeIcon, exportSkin.LobbyAnimationFbx, exportSkin.CID))
+            unrealData.SpecularTextures, unrealData.Materials, unrealData.MeshNames, exportSkin.SmallIcon, exportSkin.LargeIcon, exportSkin.LobbyAnimationFbx, exportSkin.CID,
+            variantMeshNames))
             {
                 Log.Error($"Unreal Engine cook process failed!");
                 return;
@@ -418,7 +432,8 @@ namespace UFMT.UI
 
             ueVer.FixRequiredFiles([Path.Combine
             (cookedCodenamePath, "Animations", $"{exportSkin.Codename}_Lobby_Animation.uasset")], exportSkin.CharacterParts.Select
-            (cp => Path.Combine(cookedCodenamePath, "Meshes", $"{Path.GetFileNameWithoutExtension(cp.FbxPath)}.uasset")).ToArray());
+            (cp => Path.Combine(cookedCodenamePath, "Meshes", $"{Path.GetFileNameWithoutExtension(cp.FbxPath)}.uasset"))
+            .Concat(variantMeshNames.Select(name => Path.Combine(cookedCodenamePath, "Meshes", $"{name}.uasset"))).ToArray());
 
             AssetRegistryBuilder.CreateAssetRegistry(cookedAssetsPath, ueVer.Name, outputFnGamePath, ueSkinsPackagePath, ueEmotesPackagePath,
             uePickaxesPackagePath, exportSkin.Path);
@@ -436,6 +451,8 @@ namespace UFMT.UI
 
             if (hasVariants && !VariantAssetCreator.CreateVariantMaterials(contentFolderPath, exportSkin.Codename, resolvedVariants, fnVer, ueVer.UassetApiEngineVer, ueSkinsPackagePath)) return;
 
+            if (hasVariants && !VariantAssetCreator.CreateVariantCharacterParts(contentFolderPath, exportSkin.Gender, exportSkin.Codename, resolvedVariants, fnVer, ueVer.UassetApiEngineVer, ueSkinsPackagePath)) return;
+
             if (!SkinAssetCreator.CreateHeroSpecialization(contentFolderPath, exportSkin.Codename, exportSkin.CharacterParts, fnVer, ueVer.UassetApiEngineVer, ueSkinsPackagePath)) return;
 
             SkinAssetCreator.CreateLobbyAnimationMontage(contentFolderPath, exportSkin.Codename, exportSkin.LobbyAnimationPsa, exportSkin.LobbyAnimationJson,
@@ -450,7 +467,7 @@ namespace UFMT.UI
             {
                 string cidUassetPath = Path.Combine(outputFnGamePath, "Content", "Athena", "Items", "Cosmetics", "Characters", $"{exportSkin.CID}.uasset");
                 if (!VariantAssetCreator.ApplyVariantsToItemDefinition(cidUassetPath, resolvedVariants, ueSkinsPackagePath, exportSkin.Codename,
-                    exportSkin.Name, exportSkin.LargeIcon, exportSkin.SmallIcon, ueVer.UassetApiEngineVer)) return;
+                    exportSkin.Name, exportSkin.LargeIcon, exportSkin.SmallIcon, ueVer.UassetApiEngineVer, useCharacterPartVariants: true)) return;
             }
 
             U4Pak.Pack(outputFnGamePath, Path.Combine(Path.GetDirectoryName(outputFnGamePath), $"z_{exportSkin.Codename}.pak"));
@@ -827,7 +844,7 @@ namespace UFMT.UI
                 {
                     foreach (CosmeticVariant variant in CurrentSkin.Variants)
                     {
-                        variant.RefreshOptions(CurrentSkin.Textures);
+                        variant.RefreshOptions(CurrentSkin.Textures, CurrentSkin.VariantMeshOptions);
                         foreach (VariantMaterial variantMaterial in variant.Materials)
                         {
                             variantMaterial.TextureOptions = CurrentSkin.Textures;
@@ -1136,7 +1153,7 @@ namespace UFMT.UI
                 };
                 variant.Materials.Add(variantMaterial);
             }
-            variant.RefreshOptions(CurrentSkin.Textures);
+            variant.RefreshOptions(CurrentSkin.Textures, CurrentSkin.VariantMeshOptions);
             variant.Attach(SaveSkinConfig);
             variant.IsLoading = false;
             foreach (VariantMaterial variantMaterial in variant.Materials) variantMaterial.IsLoading = false;
@@ -1163,7 +1180,18 @@ namespace UFMT.UI
                     Log.Error($"Large icon '{largeIcon}' on variant '{name}' saved in settings JSON does not exist.");
                     largeIcon = string.Empty;
                 }
-                CosmeticVariant variant = new() { Name = name, SmallIcon = smallIcon, LargeIcon = largeIcon };
+                if (!CosmeticVariant.IsKnownStyleType(loadedVariant.StyleType))
+                {
+                    Log.Warning($"Variant '{name}': unknown style type '{loadedVariant.StyleType}' saved in settings JSON, using Material-Style.");
+                }
+                string styleType = CosmeticVariant.NormalizeStyleType(loadedVariant.StyleType);
+                string mesh = (loadedVariant.Mesh ?? string.Empty).Trim();
+                if (mesh.Length > 0 && !target.VariantMeshOptions.Contains(mesh))
+                {
+                    Log.Error($"Variant mesh '{mesh}' on variant '{name}' saved in settings JSON does not exist in the Source\\VariantMeshes folder.");
+                    mesh = string.Empty;
+                }
+                CosmeticVariant variant = new() { Name = name, SmallIcon = smallIcon, LargeIcon = largeIcon, StyleType = styleType, Mesh = mesh };
                 foreach (Material mat in target.Materials)
                 {
                     VariantMaterial variantMaterial = new()
@@ -1386,6 +1414,8 @@ namespace UFMT.UI
         public List<CharacterPart> CharacterParts { get; set; } = new();
         [JsonIgnore]
         public List<string> Textures { get; set; } = new();
+        [JsonIgnore]
+        public List<string> VariantMeshOptions { get; set; } = new();
         public event PropertyChangedEventHandler PropertyChanged;
         protected void OnPropertyChanged([CallerMemberName] string propertyName = null)
         {

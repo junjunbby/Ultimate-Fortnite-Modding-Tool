@@ -34,6 +34,31 @@ namespace UFMT.FnAssetsLogic
             }
         }
 
+        // Variant meshes for Mesh-Style variants live in Source\VariantMeshes\*.psk; returns the file names without extension.
+        internal static List<string> FindVariantMeshes(string variantMeshesPath)
+        {
+            List<string> options = new();
+            try
+            {
+                if (string.IsNullOrEmpty(variantMeshesPath) || !Directory.Exists(variantMeshesPath)) return options;
+                foreach (string pskPath in Directory.GetFiles(variantMeshesPath, "*.psk").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    string meshName = Path.GetFileNameWithoutExtension(pskPath);
+                    if (meshName.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_'))
+                    {
+                        Log.Warning($"Variant mesh \"{meshName}.psk\" is ignored: only letters, numbers and underscores are allowed in the file name.");
+                        continue;
+                    }
+                    if (!options.Contains(meshName)) options.Add(meshName);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"An error occured while trying to find the pickaxe's variant meshes! {ex.Message}");
+            }
+            return options;
+        }
+
         internal static (bool isValid, string[] impactSoundWaves, string[] readySoundWaves, string[] swingSoundWaves) FindSoundFiles(string soundsPath)
         {
             try

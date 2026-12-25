@@ -88,6 +88,14 @@ namespace UFMT.UnrealEngine
                     UeSkinsPackagePath = ueSkinsPackagePath
                 };
 
+                List<ResolvedVariant> meshVariants = resolvedVariants?.Where(v => v?.Mesh != null).ToList();
+                if (meshVariants != null && meshVariants.Count > 0)
+                {
+                    unrealData.VariantMeshFbxPaths = meshVariants.Select(v => $"{v.Mesh.FbxPath}.fbx").ToList();
+                    unrealData.VariantMeshNames = meshVariants.Select(v => v.Mesh.MeshName).ToList();
+                    unrealData.VariantMeshPartTypes = meshVariants.Select(v => v.Mesh.PartType).ToList();
+                }
+
                 return unrealData;
             }
             catch (Exception ex)
@@ -187,6 +195,13 @@ namespace UFMT.UnrealEngine
                     PID = currentPickaxe.PID,
                     UePickaxesPackagePath = uePackagePath,
                 };
+
+                List<ResolvedVariant> meshVariants = resolvedVariants?.Where(v => v?.Mesh != null).ToList();
+                if (meshVariants != null && meshVariants.Count > 0)
+                {
+                    unrealData.VariantMeshFbxPaths = meshVariants.Select(v => $"{v.Mesh.FbxPath}.fbx").ToList();
+                    unrealData.VariantMeshNames = meshVariants.Select(v => v.Mesh.MeshName).ToList();
+                }
 
                 return unrealData;
             }

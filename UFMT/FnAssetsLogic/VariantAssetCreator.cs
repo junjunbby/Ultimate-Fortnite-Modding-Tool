@@ -44,18 +44,32 @@ namespace UFMT.FnAssets
         public float SbcAlpha { get; set; }
     }
 
+    internal sealed class ResolvedVariantMesh
+    {
+        public string PartType { get; set; } = string.Empty;
+        public string MeshName { get; set; } = string.Empty;
+        public string CharacterPartName { get; set; } = string.Empty;
+        public string FbxPath { get; set; } = string.Empty;
+        public string PskPath { get; set; } = string.Empty;
+    }
+
     internal sealed class ResolvedVariant
     {
         public string Name { get; set; } = string.Empty;
         public string SmallIcon { get; set; } = string.Empty;
         public string LargeIcon { get; set; } = string.Empty;
+        public string StyleType { get; set; } = CosmeticVariant.StyleTypeMaterial;
         public List<ResolvedVariantMaterial> Materials { get; set; } = new();
+        public ResolvedVariantMesh Mesh { get; set; }
     }
 
     internal static class VariantAssetCreator
     {
         internal const string VariantChannelTag = "Cosmetics.Variant.Channel.Material";
+        internal const string VariantPartChannelTag = "Cosmetics.Variant.Channel.Parts";
+        internal const string VariantMeshChannelTag = "Cosmetics.Variant.Channel.Mesh";
         internal const string VariantChannelName = "Style";
+        internal const string VariantOptionTagPrefix = "Cosmetics.Variant.Property.Stage";
 
         private static readonly Regex ValidAssetNameRegex = new("^[A-Za-z0-9_]+$", RegexOptions.Compiled);
 
@@ -63,14 +77,18 @@ namespace UFMT.FnAssets
 
         private static bool IsValidAssetName(string name) => !string.IsNullOrEmpty(name) && name.Length <= 200 && ValidAssetNameRegex.IsMatch(name);
 
+        // styleType: Material-Style swaps textures, Mesh-Style swaps the mesh (new character part for skins, swapped skeletal mesh for pickaxes).
+        // sourcePath is the cosmetic's Source folder; skinPartTypes is passed for skins (variant meshes live in Source\\VariantMeshes\\<PartType>\\) and is null for pickaxes (Source\\VariantMeshes\\*.psk).
         internal static bool TryResolveVariants(IReadOnlyList<CosmeticVariant> variants, IReadOnlyList<VariantBaseMaterial> baseMaterials,
-            IReadOnlyList<string> availableTextures, out List<ResolvedVariant> resolvedVariants, out string error)
+            IReadOnlyList<string> availableTextures, out List<ResolvedVariant> resolvedVariants, out string error,
+            string sourcePath = null, IReadOnlyList<string> skinPartTypes = null, string codename = null)
         {
             resolvedVariants = new List<ResolvedVariant>();
             error = null;
             if (variants == null || variants.Count == 0) return true;
 
-            if (baseMaterials == null || baseMaterials.Count == 0)
+            bool hasMaterialStyleVariant = variants.Any(v => v != null && CosmeticVariant.NormalizeStyleType(v.StyleType) != CosmeticVariant.StyleTypeMesh);
+            if (hasMaterialStyleVariant && (baseMaterials == null || baseMaterials.Count == 0))
             {
                 error = "Cannot export variants: the cosmetic has no materials.";
                 return false;
@@ -78,7 +96,7 @@ namespace UFMT.FnAssets
 
             HashSet<string> textureSet = new(availableTextures ?? Array.Empty<string>(), StringComparer.Ordinal);
             HashSet<string> usedAssetNames = new(StringComparer.OrdinalIgnoreCase);
-            foreach (VariantBaseMaterial baseMaterial in baseMaterials)
+            foreach (VariantBaseMaterial baseMaterial in baseMaterials ?? Array.Empty<VariantBaseMaterial>())
             {
                 if (string.IsNullOrWhiteSpace(baseMaterial.Name))
                 {
@@ -138,6 +156,114 @@ namespace UFMT.FnAssets
                     return false;
                 }
 
+                string styleType = CosmeticVariant.NormalizeStyleType(variant.StyleType);
+                ResolvedVariant resolved = new() { Name = name, SmallIcon = smallIcon, LargeIcon = largeIcon, StyleType = styleType };
+
+                if (styleType == CosmeticVariant.StyleTypeMesh)
+                {
+                    string meshKey = (variant.Mesh ?? string.Empty).Trim().Replace('\\', '/');
+                    if (meshKey.Length == 0)
+                    {
+                        error = skinPartTypes != null
+                            ? $"Variant \"{name}\": Mesh-Style needs a variant mesh. Put a .psk file into Source\\VariantMeshes\\<PartType>\\ and select it for this variant."
+                            : $"Variant \"{name}\": Mesh-Style needs a variant mesh. Put a .psk file into Source\\VariantMeshes\\ and select it for this variant.";
+                        return false;
+                    }
+                    if (string.IsNullOrEmpty(sourcePath) || string.IsNullOrEmpty(codename))
+                    {
+                        error = $"Variant \"{name}\": cannot resolve the variant mesh without the cosmetic's Source folder.";
+                        return false;
+                    }
+
+                    string partType = string.Empty;
+                    string meshFile;
+                    string meshName;
+                    string characterPartName = string.Empty;
+                    string pskPath;
+                    string fbxPath;
+                    int variantNumber = i + 1;
+
+                    if (skinPartTypes != null)
+                    {
+                        string[] meshParts = meshKey.Split('/');
+                        if (meshParts.Length != 2 || meshParts[0].Length == 0 || meshParts[1].Length == 0)
+                        {
+                            error = $"Variant \"{name}\": variant mesh \"{meshKey}\" must be stored as Source\\VariantMeshes\\<PartType>\\<name>.psk (PartType: {string.Join(", ", skinPartTypes)}).";
+                            return false;
+                        }
+                        partType = skinPartTypes.FirstOrDefault(t => string.Equals(t, meshParts[0], StringComparison.OrdinalIgnoreCase));
+                        if (partType == null)
+                        {
+                            error = $"Variant \"{name}\": \"{meshParts[0]}\" is not a supported character part type. Supported: {string.Join(", ", skinPartTypes)}.";
+                            return false;
+                        }
+                        meshFile = meshParts[1];
+                        if (!IsValidAssetName(meshFile))
+                        {
+                            error = $"Variant \"{name}\": variant mesh name \"{meshFile}\" is not valid. Use only letters, numbers and underscores.";
+                            return false;
+                        }
+                        pskPath = Path.Combine(sourcePath, "VariantMeshes", partType, $"{meshFile}.psk");
+                        if (!File.Exists(pskPath))
+                        {
+                            error = $"Variant \"{name}\": variant mesh file \"{pskPath}\" does not exist. Put the .psk file into Source\\VariantMeshes\\{partType} for this part type.";
+                            return false;
+                        }
+                        meshName = $"{codename}_{partType}_V{variantNumber}";
+                        characterPartName = $"CP_{partType}_{codename}_V{variantNumber}";
+                        fbxPath = Path.Combine(sourcePath, "Fbx", partType, meshName);
+                    }
+                    else
+                    {
+                        if (meshKey.Contains('/'))
+                        {
+                            error = $"Variant \"{name}\": variant mesh \"{meshKey}\" must be a .psk file directly inside Source\\VariantMeshes.";
+                            return false;
+                        }
+                        meshFile = meshKey;
+                        if (!IsValidAssetName(meshFile))
+                        {
+                            error = $"Variant \"{name}\": variant mesh name \"{meshFile}\" is not valid. Use only letters, numbers and underscores.";
+                            return false;
+                        }
+                        pskPath = Path.Combine(sourcePath, "VariantMeshes", $"{meshFile}.psk");
+                        if (!File.Exists(pskPath))
+                        {
+                            error = $"Variant \"{name}\": variant mesh file \"{pskPath}\" does not exist. Put the .psk file directly into Source\\VariantMeshes.";
+                            return false;
+                        }
+                        meshName = $"SK_{codename}_V{variantNumber}";
+                        fbxPath = Path.Combine(sourcePath, "Fbx", "VariantMeshes", meshName);
+                    }
+
+                    if (!IsValidAssetName(meshName) || (characterPartName.Length > 0 && !IsValidAssetName(characterPartName)))
+                    {
+                        error = $"Variant \"{name}\": the generated variant mesh name \"{meshName}\" is not valid.";
+                        return false;
+                    }
+                    if (!usedAssetNames.Add(meshName))
+                    {
+                        error = $"Variant \"{name}\": the generated variant mesh name \"{meshName}\" conflicts with another asset name.";
+                        return false;
+                    }
+                    if (characterPartName.Length > 0 && !usedAssetNames.Add(characterPartName))
+                    {
+                        error = $"Variant \"{name}\": the generated character part name \"{characterPartName}\" conflicts with another asset name.";
+                        return false;
+                    }
+
+                    resolved.Mesh = new ResolvedVariantMesh
+                    {
+                        PartType = partType,
+                        MeshName = meshName,
+                        CharacterPartName = characterPartName,
+                        FbxPath = fbxPath,
+                        PskPath = pskPath
+                    };
+                    resolvedVariants.Add(resolved);
+                    continue;
+                }
+
                 if (variant.Materials != null)
                 {
                     foreach (VariantMaterial variantMaterial in variant.Materials)
@@ -151,7 +277,6 @@ namespace UFMT.FnAssets
                     }
                 }
 
-                ResolvedVariant resolved = new() { Name = name, SmallIcon = smallIcon, LargeIcon = largeIcon };
                 foreach (VariantBaseMaterial baseMaterial in baseMaterials)
                 {
                     VariantMaterial variantMaterial = variant.Materials?.FirstOrDefault(m => m != null && m.Name == baseMaterial.Name);
@@ -301,9 +426,11 @@ namespace UFMT.FnAssets
             }
         }
 
+        // useCharacterPartVariants: true for skins (FortCosmeticCharacterPartVariant with a new character part per mesh style),
+        // false for pickaxes (FortCosmeticMeshVariant swapping the skeletal mesh).
         internal static bool ApplyVariantsToItemDefinition(string itemDefinitionUassetPath, IReadOnlyList<ResolvedVariant> variants,
             string uePackagePath, string codename, string itemDisplayName, string largeIcon, string smallIcon,
-            EngineVersion uassetApiEngineVersion)
+            EngineVersion uassetApiEngineVersion, bool useCharacterPartVariants = false)
         {
             if (variants == null || variants.Count == 0) return true;
             try
@@ -316,8 +443,13 @@ namespace UFMT.FnAssets
 
                 var itemAsset = new UAsset(itemDefinitionUassetPath, uassetApiEngineVersion);
 
+                List<ResolvedVariant> materialVariants = variants.Where(v => v != null && v.Mesh == null).ToList();
+                List<ResolvedVariant> styleVariants = variants.Where(v => v != null && v.Mesh != null).ToList();
+                string styleClassName = useCharacterPartVariants ? "FortCosmeticCharacterPartVariant" : "FortCosmeticMeshVariant";
+                string styleChannelTag = useCharacterPartVariants ? VariantPartChannelTag : VariantMeshChannelTag;
+
                 // UAssetAPI can only append to the name map before serialization starts; reserve every name used by the new properties.
-                string[] reservedNames =
+                List<string> reservedNames = new()
                 {
                     "ArrayProperty", "StructProperty", "BoolProperty", "NameProperty", "IntProperty", "ObjectProperty",
                     "SoftObjectProperty", "TextProperty", "None", "0", "Class", "/Script/CoreUObject", "FortCosmeticMaterialVariant",
@@ -327,6 +459,15 @@ namespace UFMT.FnAssets
                     "OverrideMaterial", "bStartUnlocked", "bIsDefault", "bHideIfNotOwned", "CustomizationVariantTag", "TagName",
                     "VariantName", "PreviewImage", "UnlockRequirements", "VariantChannelTag", "VariantChannelName", VariantChannelTag, VariantChannelName
                 };
+                if (styleVariants.Count > 0)
+                {
+                    reservedNames.AddRange(new[]
+                    {
+                        styleClassName, $"Default__{styleClassName}", $"{styleClassName}_{(materialVariants.Count > 0 ? 1 : 0)}", styleChannelTag, "1", "2", "3",
+                        "VariantParts", "PartOptions", "PartVariantDef", "MeshOptions", "MeshVariantDef", "VariantMeshes", "MeshVariant", "MeshToSwap", "OverrideMesh"
+                    });
+                    for (int i = 1; i <= styleVariants.Count + 1; i++) reservedNames.Add($"{VariantOptionTagPrefix}{i}");
+                }
                 foreach (string reservedName in reservedNames)
                 {
                     itemAsset.AddNameReference(FString.FromString(reservedName));
@@ -346,84 +487,158 @@ namespace UFMT.FnAssets
                     return false;
                 }
 
-                int variantClassImportIndex = itemAsset.Imports.Count;
-                itemAsset.Imports.Add(new Import(
-                    FName.FromString(itemAsset, "/Script/CoreUObject"),
-                    FName.FromString(itemAsset, "Class"),
-                    FPackageIndex.FromImport(fortniteGameImportIndex),
-                    FName.FromString(itemAsset, "FortCosmeticMaterialVariant"),
-                    false));
-
-                // The cooked loader (event driven loader) cannot construct an export without a template. Native objects use the class default object as their template.
-                int variantTemplateImportIndex = itemAsset.Imports.Count;
-                itemAsset.Imports.Add(new Import(
-                    FName.FromString(itemAsset, "/Script/FortniteGame"),
-                    FName.FromString(itemAsset, "FortCosmeticMaterialVariant"),
-                    FPackageIndex.FromImport(fortniteGameImportIndex),
-                    FName.FromString(itemAsset, "Default__FortCosmeticMaterialVariant"),
-                    false));
-
+                int itemExportIndex = itemAsset.Exports.IndexOf(itemExport);
                 string mainPreviewIcon = !string.IsNullOrEmpty(largeIcon) ? largeIcon : (!string.IsNullOrEmpty(smallIcon) ? smallIcon : string.Empty);
                 string mainPreviewPath = string.IsNullOrEmpty(mainPreviewIcon) ? null : $"{uePackagePath}/{codename}/Textures/{mainPreviewIcon}.{mainPreviewIcon}";
+                List<int> variantExportIndexes = new();
 
-                List<PropertyData> materialOptions = new()
+                if (materialVariants.Count > 0)
                 {
-                    BuildMaterialOption(itemAsset, itemDisplayName, true, "Cosmetics.Variant.Property.Mat1", mainPreviewPath, null, uePackagePath, codename)
-                };
-                for (int i = 0; i < variants.Count; i++)
-                {
-                    ResolvedVariant variant = variants[i];
-                    string previewIcon = !string.IsNullOrEmpty(variant.LargeIcon) ? variant.LargeIcon :
-                        (!string.IsNullOrEmpty(variant.SmallIcon) ? variant.SmallIcon : mainPreviewIcon);
-                    string previewPath = string.IsNullOrEmpty(previewIcon) ? null : $"{uePackagePath}/{codename}/Textures/{previewIcon}.{previewIcon}";
-                    materialOptions.Add(BuildMaterialOption(itemAsset, variant.Name, false, $"Cosmetics.Variant.Property.Mat{i + 2}", previewPath, variant.Materials, uePackagePath, codename));
+                    int variantClassImportIndex = itemAsset.Imports.Count;
+                    itemAsset.Imports.Add(new Import(
+                        FName.FromString(itemAsset, "/Script/CoreUObject"),
+                        FName.FromString(itemAsset, "Class"),
+                        FPackageIndex.FromImport(fortniteGameImportIndex),
+                        FName.FromString(itemAsset, "FortCosmeticMaterialVariant"),
+                        false));
+
+                    // The cooked loader (event driven loader) cannot construct an export without a template. Native objects use the class default object as their template.
+                    int variantTemplateImportIndex = itemAsset.Imports.Count;
+                    itemAsset.Imports.Add(new Import(
+                        FName.FromString(itemAsset, "/Script/FortniteGame"),
+                        FName.FromString(itemAsset, "FortCosmeticMaterialVariant"),
+                        FPackageIndex.FromImport(fortniteGameImportIndex),
+                        FName.FromString(itemAsset, "Default__FortCosmeticMaterialVariant"),
+                        false));
+
+                    List<PropertyData> materialOptions = new()
+                    {
+                        BuildMaterialOption(itemAsset, itemDisplayName, true, "Cosmetics.Variant.Property.Mat1", mainPreviewPath, null, uePackagePath, codename)
+                    };
+                    for (int i = 0; i < materialVariants.Count; i++)
+                    {
+                        ResolvedVariant variant = materialVariants[i];
+                        string previewIcon = !string.IsNullOrEmpty(variant.LargeIcon) ? variant.LargeIcon :
+                            (!string.IsNullOrEmpty(variant.SmallIcon) ? variant.SmallIcon : mainPreviewIcon);
+                        string previewPath = string.IsNullOrEmpty(previewIcon) ? null : $"{uePackagePath}/{codename}/Textures/{previewIcon}.{previewIcon}";
+                        materialOptions.Add(BuildMaterialOption(itemAsset, variant.Name, false, $"Cosmetics.Variant.Property.Mat{i + 2}", previewPath, variant.Materials, uePackagePath, codename));
+                    }
+
+                    int variantExportIndex = itemAsset.Exports.Count;
+                    var variantExport = new NormalExport(new List<PropertyData>
+                    {
+                        new ArrayPropertyData(FName.FromString(itemAsset, "MaterialOptions"))
+                        {
+                            ArrayType = FName.FromString(itemAsset, "StructProperty"),
+                            DummyStruct = new StructPropertyData(FName.FromString(itemAsset, "MaterialOptions"), FName.FromString(itemAsset, "MaterialVariantDef")),
+                            Value = materialOptions.ToArray()
+                        },
+                        MakeGameplayTag(itemAsset, "VariantChannelTag", VariantChannelTag),
+                        MakeText(itemAsset, "VariantChannelName", VariantChannelName)
+                    }, itemAsset, Array.Empty<byte>())
+                    {
+                        ObjectName = FName.FromString(itemAsset, "FortCosmeticMaterialVariant_0"),
+                        OuterIndex = FPackageIndex.FromExport(itemExportIndex),
+                        ClassIndex = FPackageIndex.FromImport(variantClassImportIndex),
+                        SuperIndex = new FPackageIndex(0),
+                        TemplateIndex = FPackageIndex.FromImport(variantTemplateImportIndex),
+                        ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional,
+                        // Same dependency layout as real Fortnite subobjects: class and template imports must be serialized before the object is created,
+                        // and the outer item definition must exist before its subobject is created.
+                        SerializationBeforeCreateDependencies = new List<FPackageIndex>
+                        {
+                            FPackageIndex.FromImport(variantClassImportIndex),
+                            FPackageIndex.FromImport(variantTemplateImportIndex)
+                        },
+                        CreateBeforeCreateDependencies = new List<FPackageIndex>
+                        {
+                            FPackageIndex.FromExport(itemExportIndex)
+                        }
+                    };
+                    itemAsset.Exports.Add(variantExport);
+
+                    // The item definition references the variant subobject in ItemVariants, so the subobject must exist before the item definition is serialized.
+                    itemExport.CreateBeforeSerializationDependencies.Add(FPackageIndex.FromExport(variantExportIndex));
+                    variantExportIndexes.Add(variantExportIndex);
                 }
 
-                int itemExportIndex = itemAsset.Exports.IndexOf(itemExport);
-                int variantExportIndex = itemAsset.Exports.Count;
+                if (styleVariants.Count > 0)
+                {
+                    int variantClassImportIndex = itemAsset.Imports.Count;
+                    itemAsset.Imports.Add(new Import(
+                        FName.FromString(itemAsset, "/Script/CoreUObject"),
+                        FName.FromString(itemAsset, "Class"),
+                        FPackageIndex.FromImport(fortniteGameImportIndex),
+                        FName.FromString(itemAsset, styleClassName),
+                        false));
 
-                var variantExport = new NormalExport(new List<PropertyData>
-                {
-                    new ArrayPropertyData(FName.FromString(itemAsset, "MaterialOptions"))
+                    // Same template import as the material variant: the cooked loader needs the class default object to construct the subobject.
+                    int variantTemplateImportIndex = itemAsset.Imports.Count;
+                    itemAsset.Imports.Add(new Import(
+                        FName.FromString(itemAsset, "/Script/FortniteGame"),
+                        FName.FromString(itemAsset, styleClassName),
+                        FPackageIndex.FromImport(fortniteGameImportIndex),
+                        FName.FromString(itemAsset, $"Default__{styleClassName}"),
+                        false));
+
+                    List<PropertyData> styleOptions = new()
                     {
-                        ArrayType = FName.FromString(itemAsset, "StructProperty"),
-                        DummyStruct = new StructPropertyData(FName.FromString(itemAsset, "MaterialOptions"), FName.FromString(itemAsset, "MaterialVariantDef")),
-                        Value = materialOptions.ToArray()
-                    },
-                    MakeGameplayTag(itemAsset, "VariantChannelTag", VariantChannelTag),
-                    MakeText(itemAsset, "VariantChannelName", VariantChannelName)
-                }, itemAsset, Array.Empty<byte>())
-                {
-                    ObjectName = FName.FromString(itemAsset, "FortCosmeticMaterialVariant_0"),
-                    OuterIndex = FPackageIndex.FromExport(itemExportIndex),
-                    ClassIndex = FPackageIndex.FromImport(variantClassImportIndex),
-                    SuperIndex = new FPackageIndex(0),
-                    TemplateIndex = FPackageIndex.FromImport(variantTemplateImportIndex),
-                    ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional,
-                    // Same dependency layout as real Fortnite subobjects: class and template imports must be serialized before the object is created,
-                    // and the outer item definition must exist before its subobject is created.
-                    SerializationBeforeCreateDependencies = new List<FPackageIndex>
+                        BuildStyleOption(itemAsset, itemDisplayName, true, $"{VariantOptionTagPrefix}1", mainPreviewPath, null, uePackagePath, codename, useCharacterPartVariants)
+                    };
+                    for (int i = 0; i < styleVariants.Count; i++)
                     {
-                        FPackageIndex.FromImport(variantClassImportIndex),
-                        FPackageIndex.FromImport(variantTemplateImportIndex)
-                    },
-                    CreateBeforeCreateDependencies = new List<FPackageIndex>
-                    {
-                        FPackageIndex.FromExport(itemExportIndex)
+                        ResolvedVariant variant = styleVariants[i];
+                        string previewIcon = !string.IsNullOrEmpty(variant.LargeIcon) ? variant.LargeIcon :
+                            (!string.IsNullOrEmpty(variant.SmallIcon) ? variant.SmallIcon : mainPreviewIcon);
+                        string previewPath = string.IsNullOrEmpty(previewIcon) ? null : $"{uePackagePath}/{codename}/Textures/{previewIcon}.{previewIcon}";
+                        styleOptions.Add(BuildStyleOption(itemAsset, variant.Name, false, $"{VariantOptionTagPrefix}{i + 2}", previewPath, variant.Mesh, uePackagePath, codename, useCharacterPartVariants));
                     }
-                };
-                itemAsset.Exports.Add(variantExport);
 
-                // The item definition references the variant subobject in ItemVariants, so the subobject must exist before the item definition is serialized.
-                itemExport.CreateBeforeSerializationDependencies.Add(FPackageIndex.FromExport(variantExportIndex));
+                    string optionsPropertyName = useCharacterPartVariants ? "PartOptions" : "MeshOptions";
+                    string optionStructName = useCharacterPartVariants ? "PartVariantDef" : "MeshVariantDef";
+                    int variantExportIndex = itemAsset.Exports.Count;
+                    var variantExport = new NormalExport(new List<PropertyData>
+                    {
+                        new ArrayPropertyData(FName.FromString(itemAsset, optionsPropertyName))
+                        {
+                            ArrayType = FName.FromString(itemAsset, "StructProperty"),
+                            DummyStruct = new StructPropertyData(FName.FromString(itemAsset, optionsPropertyName), FName.FromString(itemAsset, optionStructName)),
+                            Value = styleOptions.ToArray()
+                        },
+                        MakeGameplayTag(itemAsset, "VariantChannelTag", styleChannelTag),
+                        MakeText(itemAsset, "VariantChannelName", VariantChannelName)
+                    }, itemAsset, Array.Empty<byte>())
+                    {
+                        ObjectName = FName.FromString(itemAsset, $"{styleClassName}_{variantExportIndexes.Count}"),
+                        OuterIndex = FPackageIndex.FromExport(itemExportIndex),
+                        ClassIndex = FPackageIndex.FromImport(variantClassImportIndex),
+                        SuperIndex = new FPackageIndex(0),
+                        TemplateIndex = FPackageIndex.FromImport(variantTemplateImportIndex),
+                        ObjectFlags = EObjectFlags.RF_Public | EObjectFlags.RF_Transactional,
+                        SerializationBeforeCreateDependencies = new List<FPackageIndex>
+                        {
+                            FPackageIndex.FromImport(variantClassImportIndex),
+                            FPackageIndex.FromImport(variantTemplateImportIndex)
+                        },
+                        CreateBeforeCreateDependencies = new List<FPackageIndex>
+                        {
+                            FPackageIndex.FromExport(itemExportIndex)
+                        }
+                    };
+                    itemAsset.Exports.Add(variantExport);
+                    itemExport.CreateBeforeSerializationDependencies.Add(FPackageIndex.FromExport(variantExportIndex));
+                    variantExportIndexes.Add(variantExportIndex);
+                }
 
+                List<PropertyData> itemVariantValues = new();
+                for (int i = 0; i < variantExportIndexes.Count; i++)
+                {
+                    itemVariantValues.Add(new ObjectPropertyData(FName.FromString(itemAsset, i.ToString())) { Value = FPackageIndex.FromExport(variantExportIndexes[i]) });
+                }
                 var itemVariants = new ArrayPropertyData(FName.FromString(itemAsset, "ItemVariants"))
                 {
                     ArrayType = FName.FromString(itemAsset, "ObjectProperty"),
-                    Value = new PropertyData[]
-                    {
-                        new ObjectPropertyData(FName.FromString(itemAsset, "0")) { Value = FPackageIndex.FromExport(variantExportIndex) }
-                    }
+                    Value = itemVariantValues.ToArray()
                 };
                 int existingIndex = itemExport.Data.FindIndex(p => p.Name?.Value?.Value == "ItemVariants");
                 if (existingIndex >= 0) itemExport.Data[existingIndex] = itemVariants;
@@ -481,6 +696,140 @@ namespace UFMT.FnAssets
                     MakeText(asset, "UnlockRequirements", string.Empty, true)
                 }
             };
+        }
+
+        // Builds one option of a mesh style channel: FPartVariantDef (skins, VariantParts = new character part) or FMeshVariantDef (pickaxes, VariantMeshes = mesh swap).
+        private static StructPropertyData BuildStyleOption(UAsset asset, string variantName, bool isDefault, string optionTag, string previewImagePath,
+            ResolvedVariantMesh mesh, string uePackagePath, string codename, bool characterPartVariant)
+        {
+            List<PropertyData> properties = new();
+            if (characterPartVariant)
+            {
+                List<PropertyData> variantParts = new();
+                if (mesh != null)
+                {
+                    variantParts.Add(MakeSoftObject(asset, "0", $"{uePackagePath}/{codename}/CharacterParts/{mesh.CharacterPartName}.{mesh.CharacterPartName}"));
+                }
+                properties.Add(new ArrayPropertyData(FName.FromString(asset, "VariantParts"))
+                {
+                    ArrayType = FName.FromString(asset, "SoftObjectProperty"),
+                    Value = variantParts.ToArray()
+                });
+            }
+            else
+            {
+                List<PropertyData> variantMeshes = new();
+                if (mesh != null)
+                {
+                    variantMeshes.Add(new StructPropertyData(FName.FromString(asset, "VariantMeshes"), FName.FromString(asset, "MeshVariant"))
+                    {
+                        Value = new List<PropertyData>
+                        {
+                            MakeSoftObject(asset, "MeshToSwap", $"{uePackagePath}/{codename}/Meshes/SK_{codename}.SK_{codename}"),
+                            new NamePropertyData(FName.FromString(asset, "ComponentToOverride")) { Value = FName.FromString(asset, "None") },
+                            MakeSoftObject(asset, "OverrideMesh", $"{uePackagePath}/{codename}/Meshes/{mesh.MeshName}.{mesh.MeshName}")
+                        }
+                    });
+                }
+                properties.Add(new ArrayPropertyData(FName.FromString(asset, "VariantMeshes"))
+                {
+                    ArrayType = FName.FromString(asset, "StructProperty"),
+                    DummyStruct = new StructPropertyData(FName.FromString(asset, "VariantMeshes"), FName.FromString(asset, "MeshVariant")),
+                    Value = variantMeshes.ToArray()
+                });
+            }
+
+            properties.Add(new BoolPropertyData(FName.FromString(asset, "bStartUnlocked")) { Value = true });
+            properties.Add(new BoolPropertyData(FName.FromString(asset, "bIsDefault")) { Value = isDefault });
+            properties.Add(new BoolPropertyData(FName.FromString(asset, "bHideIfNotOwned")) { Value = false });
+            properties.Add(MakeGameplayTag(asset, "CustomizationVariantTag", optionTag));
+            properties.Add(MakeText(asset, "VariantName", variantName));
+            properties.Add(MakeSoftObject(asset, "PreviewImage", previewImagePath));
+            properties.Add(MakeText(asset, "UnlockRequirements", string.Empty, true));
+
+            string optionStructName = characterPartVariant ? "PartVariantDef" : "MeshVariantDef";
+            return new StructPropertyData(FName.FromString(asset, characterPartVariant ? "PartOptions" : "MeshOptions"), FName.FromString(asset, optionStructName))
+            {
+                Value = properties
+            };
+        }
+
+        // Creates one CustomCharacterPart asset per skin mesh style (same templates as SkinAssetCreator.CreateCharacterParts), pointing at the variant mesh.
+        internal static bool CreateVariantCharacterParts(string contentFolderPath, string gender, string codename, IReadOnlyList<ResolvedVariant> variants,
+            FnVersion fnVersion, EngineVersion uassetApiEngineVersion, string ueSkinsPackagePath)
+        {
+            if (variants == null || variants.Count == 0) return true;
+            try
+            {
+                foreach (ResolvedVariant variant in variants)
+                {
+                    ResolvedVariantMesh mesh = variant?.Mesh;
+                    if (mesh == null) continue;
+
+                    string templateName = mesh.PartType switch
+                    {
+                        "Body" => $"CpBody{gender}",
+                        "Head" => $"CpHead{gender}",
+                        "Faceacc" => $"CpFaceAcc{gender}",
+                        "Hat" => "CpHat",
+                        "Charm" => "CpCharm",
+                        _ => null
+                    };
+                    if (templateName == null)
+                    {
+                        Log.Error($"Variant \"{variant.Name}\": \"{mesh.PartType}\" is not a supported character part type for a variant mesh.");
+                        return false;
+                    }
+
+                    byte[] uassetBytes = TemplateLoader.GetEmbeddedFile(fnVersion.Name, "CookedUeAssets", $"{templateName}.uasset");
+                    byte[] uexpBytes = TemplateLoader.GetEmbeddedFile(fnVersion.Name, "CookedUeAssets", $"{templateName}.uexp");
+                    if (uassetBytes == null || uexpBytes == null)
+                    {
+                        Log.Error($"Could not load the character part template \"{templateName}\" for Fortnite version {fnVersion.Name}.");
+                        return false;
+                    }
+
+                    string characterPartsPath = Path.Combine(contentFolderPath, "CharacterParts");
+                    Directory.CreateDirectory(characterPartsPath);
+                    string uassetPath = Path.Combine(characterPartsPath, $"{mesh.CharacterPartName}.uasset");
+                    string uexpPath = Path.Combine(characterPartsPath, $"{mesh.CharacterPartName}.uexp");
+                    File.WriteAllBytes(uassetPath, uassetBytes);
+                    File.WriteAllBytes(uexpPath, uexpBytes);
+                    Console.WriteLine($"Editing variant character part {mesh.CharacterPartName} (style \"{variant.Name}\")");
+
+                    var currentCp = new UAsset(uassetPath, uassetApiEngineVersion);
+                    var cpExport0 = (NormalExport)currentCp.Exports[0];
+                    var cpExport1 = (NormalExport)currentCp.Exports[1];
+                    cpExport1.ObjectName.Value.Value = mesh.CharacterPartName;
+                    if (mesh.PartType != "Hat")
+                    {
+                        string animBpPath;
+                        if (mesh.PartType == "Head")
+                        {
+                            if (fnVersion.Name == "9.41") animBpPath = "/Game/Modding/Base_Head/Base_Head_Modding_AnimBP.Base_Head_Modding_AnimBP_C";
+                            else animBpPath = "/Game/Base/Head/Skeleton/Base_Head_AnimBP.Base_Head_AnimBP_C";
+                        }
+                        else if (mesh.PartType == "Charm") animBpPath = "/Game/Accessories/FORT_Tails/Common/Fortnite_Base_Tail_AnimBP.Fortnite_Base_Tail_AnimBP_C";
+                        else animBpPath = $"{ueSkinsPackagePath}/{codename}/Meshes/{mesh.MeshName}_AnimBP.{mesh.MeshName}_AnimBP_C";
+
+                        var animBpData = (SoftObjectPropertyData)cpExport0["AnimClass"];
+                        animBpData.Value.AssetPath.AssetName.Value.Value = animBpPath;
+                        Console.WriteLine($"Changed the Animation Blueprint in {mesh.CharacterPartName} to {animBpPath}");
+                    }
+                    var skeletalMesh = (SoftObjectPropertyData)cpExport1["SkeletalMesh"];
+                    skeletalMesh.Value.AssetPath.AssetName.Value.Value = $"{ueSkinsPackagePath}/{codename}/Meshes/{mesh.MeshName}.{mesh.MeshName}";
+                    Console.WriteLine($"Changed the Mesh in {mesh.CharacterPartName} to {ueSkinsPackagePath}/{codename}/Meshes/{mesh.MeshName}.{mesh.MeshName}");
+
+                    currentCp.Write(uassetPath);
+                    Log.Success($"Successfully created variant character part {mesh.CharacterPartName}.uasset and {mesh.CharacterPartName}.uexp");
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"An error occurred while creating the variant character parts: {ex.Message}");
+                return false;
+            }
         }
 
         private static StructPropertyData MakeGameplayTag(UAsset asset, string propertyName, string tagName)

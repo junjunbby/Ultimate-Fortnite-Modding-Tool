@@ -1,3 +1,4 @@
+using Microsoft.UI.Xaml;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -9,11 +10,63 @@ namespace UFMT.UI
 {
     public class CosmeticVariant : INotifyPropertyChanged
     {
+        public const string StyleTypeMaterial = "Material";
+        public const string StyleTypeMesh = "Mesh";
+        public const string MaterialStyleDisplay = "Material-Style";
+        public const string MeshStyleDisplay = "Mesh-Style";
+
         [JsonIgnore]
         public bool IsLoading { get; set; } = true;
 
         [JsonIgnore]
         public Action SaveRequested { get; set; }
+
+        private string _styleType = StyleTypeMaterial;
+        public string StyleType
+        {
+            get => _styleType;
+            set
+            {
+                string newValue = NormalizeStyleType(value);
+                if (_styleType != newValue)
+                {
+                    _styleType = newValue;
+                    OnPropertyChanged();
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StyleTypeDisplay)));
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsMaterialStyle)));
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsMeshStyle)));
+                }
+            }
+        }
+
+        [JsonIgnore]
+        public string StyleTypeDisplay
+        {
+            get => _styleType == StyleTypeMesh ? MeshStyleDisplay : MaterialStyleDisplay;
+            set => StyleType = value == MeshStyleDisplay ? StyleTypeMesh : StyleTypeMaterial;
+        }
+
+        [JsonIgnore]
+        public List<string> StyleTypeOptions { get; } = new() { MaterialStyleDisplay, MeshStyleDisplay };
+
+        [JsonIgnore]
+        public bool IsMaterialStyle => _styleType != StyleTypeMesh;
+
+        [JsonIgnore]
+        public bool IsMeshStyle => _styleType == StyleTypeMesh;
+
+        public static string NormalizeStyleType(string value) =>
+            string.Equals((value ?? string.Empty).Trim(), StyleTypeMesh, StringComparison.OrdinalIgnoreCase) ? StyleTypeMesh : StyleTypeMaterial;
+
+        public static bool IsKnownStyleType(string value)
+        {
+            string trimmed = (value ?? string.Empty).Trim();
+            return trimmed.Length == 0
+                || string.Equals(trimmed, StyleTypeMaterial, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, StyleTypeMesh, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static Visibility ToVisibility(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 
         private string _name = string.Empty;
         public string Name
@@ -76,6 +129,29 @@ namespace UFMT.UI
             set => LargeIcon = value == "None" ? string.Empty : value;
         }
 
+        private string _mesh = string.Empty;
+        public string Mesh
+        {
+            get => _mesh;
+            set
+            {
+                string newValue = (value ?? string.Empty).Trim();
+                if (_mesh != newValue)
+                {
+                    _mesh = newValue;
+                    OnPropertyChanged();
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MeshDisplay)));
+                }
+            }
+        }
+
+        [JsonIgnore]
+        public string MeshDisplay
+        {
+            get => string.IsNullOrEmpty(_mesh) ? "None" : _mesh;
+            set => Mesh = value == "None" ? string.Empty : value;
+        }
+
         public ObservableCollection<VariantMaterial> Materials { get; set; } = new();
 
         [JsonIgnore]
@@ -83,6 +159,9 @@ namespace UFMT.UI
 
         [JsonIgnore]
         public List<string> LargeIconOptions { get; set; } = new();
+
+        [JsonIgnore]
+        public List<string> MeshOptions { get; set; } = new() { "None" };
 
         public event PropertyChangedEventHandler PropertyChanged;
 
@@ -92,7 +171,7 @@ namespace UFMT.UI
             if (!IsLoading) SaveRequested?.Invoke();
         }
 
-        public void RefreshOptions(IEnumerable<string> textures)
+        public void RefreshOptions(IEnumerable<string> textures, IEnumerable<string> meshes = null)
         {
             List<string> options = new() { "None" };
             if (textures != null)
@@ -108,6 +187,18 @@ namespace UFMT.UI
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LargeIconOptions)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SmallIconDisplay)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LargeIconDisplay)));
+
+            List<string> meshOptions = new() { "None" };
+            if (meshes != null)
+            {
+                foreach (string mesh in meshes)
+                {
+                    if (!string.IsNullOrWhiteSpace(mesh) && !meshOptions.Contains(mesh)) meshOptions.Add(mesh);
+                }
+            }
+            MeshOptions = meshOptions;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MeshOptions)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MeshDisplay)));
         }
 
         public void Attach(Action saveRequested)
@@ -135,6 +226,8 @@ namespace UFMT.UI
                 Name = Name,
                 SmallIcon = SmallIcon,
                 LargeIcon = LargeIcon,
+                StyleType = StyleType,
+                Mesh = Mesh,
                 IsLoading = true
             };
             foreach (VariantMaterial material in Materials)
